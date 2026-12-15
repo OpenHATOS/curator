@@ -1,6 +1,7 @@
 //! Server library: HTTP routes, storage and repository logic for curator.
 
 pub mod audit;
+pub mod auth;
 pub mod bootstrap;
 pub mod config;
 pub mod db;
@@ -9,16 +10,42 @@ pub mod repos;
 pub mod settings;
 pub mod state;
 
-use axum::{Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
+use curator_core::{api::TokenInfo, scope::Scope};
 
-use crate::{config::Config, error::AppError, state::AppState};
+use crate::{
+    auth::{MaybePrincipal, require, session, tokens},
+    config::Config,
+    error::AppError,
+    state::AppState,
+};
 
 /// Build the HTTP router. Later tasks add routes here.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/api/v1/auth/login", post(session::login))
+        .route("/api/v1/auth/logout", post(session::logout))
+        .route("/api/v1/auth/me", get(session::me))
+        .route("/api/v1/admin/tokens", get(admin_tokens_stub))
         .with_state(state)
+}
+
+/// Stub until the admin API lands (Task 12): lists tokens for admin callers.
+async fn admin_tokens_stub(
+    State(state): State<AppState>,
+    principal: MaybePrincipal,
+) -> Result<Json<Vec<TokenInfo>>, AppError> {
+    require(&principal.0, Scope::Admin)?;
+    let tokens = tokens::list(&state.pool)
+        .await
+        .map_err(AppError::Internal)?;
+    Ok(Json(tokens))
 }
 
 async fn healthz() -> &'static str {

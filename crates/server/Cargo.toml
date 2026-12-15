@@ -17,6 +17,8 @@ path = "src/main.rs"
 anyhow = "1.0.105"
 argon2 = "0.6.0"
 axum = "0.8.9"
+base64 = "0.23.1"
+chrono = "0.4.46"
 clap = { version = "4.6.10", features = ["derive"] }
 curator-core = { version = "0.1.0", path = "../core" }
 figment = { version = "0.10.19", features = ["toml", "env"] }
@@ -24,7 +26,8 @@ rand = "0.10.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "rustls"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros"] }
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros", "chrono"] }
 tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

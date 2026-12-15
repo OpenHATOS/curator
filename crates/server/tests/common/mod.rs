@@ -4,7 +4,8 @@
 
 use std::future::IntoFuture;
 
-use curator_server::{build_router, config::Config, state::AppState};
+use curator_core::scope::Scope;
+use curator_server::{auth::tokens, build_router, config::Config, state::AppState};
 use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -38,6 +39,10 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         .await
         .expect("bootstrap");
 
+    let (_, admin_token) = tokens::create(&pool, "test-admin", &[Scope::Admin], None)
+        .await
+        .expect("admin token");
+
     let state = AppState::new(pool.clone(), config).expect("app state");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
@@ -46,7 +51,7 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
     TestApp {
         base: format!("http://{addr}"),
         pool,
-        admin_token: String::new(),
+        admin_token,
         data_dir,
     }
 }
