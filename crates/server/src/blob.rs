@@ -117,6 +117,19 @@ async fn write_hashed(
     Ok((hex::encode(hasher.finalize()), size))
 }
 
+/// Move a finished temp file to its final path. If the target already exists
+/// it holds the same content, so the temp file is dropped instead.
+async fn place(tmp: &Path, dest: &Path) -> io::Result<()> {
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    if tokio::fs::try_exists(dest).await? {
+        discard(tmp).await;
+        return Ok(());
+    }
+    tokio::fs::rename(tmp, dest).await
+}
+
 /// Remove a temp file after a failed upload. Best effort: the upload has
 /// already failed and the original error is what the caller needs.
 async fn discard(tmp: &Path) {
@@ -155,14 +168,9 @@ impl BlobStore for FsBlobStore {
         let dest = self
             .path_for(&actual)
             .expect("a digest produced by Sha256 is valid hex");
-        if let Some(parent) = dest.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        if tokio::fs::try_exists(&dest).await? {
-            // The same content is already stored; keep the existing file.
+        if let Err(err) = place(&tmp, &dest).await {
             discard(&tmp).await;
-        } else {
-            tokio::fs::rename(&tmp, &dest).await?;
+            return Err(err.into());
         }
         Ok(BlobPut {
             sha256: actual,
@@ -320,6 +328,36 @@ mod tests {
             .expect("second put");
         assert_eq!(first, second);
         assert_eq!(file_count(&dir.path().join("blobs")), 1);
+        assert_eq!(file_count(&dir.path().join("tmp")), 0);
+    }
+
+    #[tokio::test]
+    async fn stream_error_mid_upload_leaves_nothing() {
+        let (dir, store) = store();
+        let items: Vec<io::Result<Bytes>> = vec![
+            Ok(Bytes::from_static(b"hello")),
+            Err(io::Error::other("connection reset")),
+        ];
+        let err = store
+            .put_stream(stream::iter(items).boxed(), None)
+            .await
+            .expect_err("stream error must fail the upload");
+        assert!(matches!(err, BlobError::Io(_)), "unexpected error: {err:?}");
+        assert_eq!(file_count(&dir.path().join("tmp")), 0);
+        assert_eq!(file_count(&dir.path().join("blobs")), 0);
+    }
+
+    #[tokio::test]
+    async fn placement_failure_removes_temp_file() {
+        let (dir, store) = store();
+        // A regular file where the `blobs` directory must go makes placement fail
+        // after the content has been written and verified.
+        fs::write(dir.path().join("blobs"), b"not a directory").expect("write blocker");
+        let err = store
+            .put_stream(chunks(&[b"hello world"]), None)
+            .await
+            .expect_err("placement must fail");
+        assert!(matches!(err, BlobError::Io(_)), "unexpected error: {err:?}");
         assert_eq!(file_count(&dir.path().join("tmp")), 0);
     }
 
