@@ -5,17 +5,27 @@
 use std::{future::IntoFuture, io::Write};
 
 use curator_core::{name::index_path, scope::Scope};
-use curator_server::{auth::tokens, build_router, config::Config, state::AppState};
+use curator_server::{
+    auth::tokens,
+    build_router,
+    config::Config,
+    repos::model::{default_remote_settings, get_repo, update_settings},
+    state::AppState,
+};
 use reqwest::StatusCode;
 use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
 pub struct TestApp {
     pub base: String,
     pub pool: PgPool,
     pub admin_token: String,
     pub data_dir: TempDir,
+    /// The mock standing in for the upstream of the bootstrapped `crates-io`
+    /// repo. Unmatched requests get a 404, so no test reaches a real registry.
+    pub upstream: MockServer,
 }
 
 pub async fn spawn(pool: PgPool) -> TestApp {
@@ -39,6 +49,14 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
     curator_server::bootstrap::run(&pool, &config)
         .await
         .expect("bootstrap");
+    let upstream = MockServer::start().await;
+    // Lowest-priority catch-all: anything a test does not mount is a 404.
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(u8::MAX)
+        .mount(&upstream)
+        .await;
+    point_crates_io_at(&pool, &upstream).await;
 
     let (_, admin_token) = tokens::create(&pool, "test-admin", &[Scope::Admin], None)
         .await
@@ -54,7 +72,26 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         pool,
         admin_token,
         data_dir,
+        upstream,
     }
+}
+
+/// Repoints the bootstrapped `crates-io` repo at a mock upstream, keeping the
+/// default remote settings otherwise.
+async fn point_crates_io_at(pool: &PgPool, upstream: &MockServer) {
+    let crates_io = get_repo(pool, "crates-io")
+        .await
+        .expect("repo query")
+        .expect("crates-io exists");
+    let mut settings = default_remote_settings();
+    settings.upstream_index_url = format!("{}/", upstream.uri());
+    update_settings(
+        pool,
+        crates_io.id,
+        serde_json::to_value(settings).expect("settings JSON"),
+    )
+    .await
+    .expect("crates-io settings");
 }
 
 /// Builds a `.crate` file: a gzipped tar holding `{name}-{vers}/Cargo.toml`.
