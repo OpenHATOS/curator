@@ -7,13 +7,17 @@ use bytes::Bytes;
 use curator_core::{
     index,
     name::CrateName,
+    precedence::{Decision, decide},
     publish::{PublishRequest, to_index_line, version_key},
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use super::{Download, IndexAnswer, model::RepoRow};
+use super::{
+    Download, IndexAnswer, member_index, member_state,
+    model::{self, RepoRow},
+};
 use crate::{audit, blob, error::AppError, state::AppState};
 
 /// Dependency kinds cargo may send in publish metadata.
@@ -88,6 +92,7 @@ pub async fn publish(
 
     let key = version_key(&version);
     check_available(&state.pool, repo.id, &name, &meta.vers, &key).await?;
+    let warnings = precedence_check(state, repo, &name).await?;
 
     let stream = futures::stream::once(async move { Ok::<Bytes, io::Error>(crate_bytes) });
     let stored = state
@@ -129,7 +134,73 @@ pub async fn publish(
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
 
-    Ok(Vec::new())
+    Ok(warnings)
+}
+
+/// Checks a publish against every virtual repo that contains `repo`.
+///
+/// Members ranked above `repo` decide the name with the same walk a read
+/// uses. An owner refuses the publish. A member that cannot be checked fails
+/// the publish closed. Members ranked below only produce a warning, because
+/// this publish will shadow them.
+async fn precedence_check(
+    state: &AppState,
+    repo: &RepoRow,
+    name: &CrateName,
+) -> Result<Vec<String>, AppError> {
+    let lower = name.lower();
+    let virtuals: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT v.id, v.name FROM virtual_members vm JOIN repositories v ON v.id = vm.virtual_id \
+         WHERE vm.member_id = $1 ORDER BY v.name",
+    )
+    .bind(repo.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(internal)?;
+
+    let mut warnings = Vec::new();
+    for (virtual_id, virtual_name) in virtuals {
+        let members = model::members(&state.pool, virtual_id)
+            .await
+            .map_err(internal)?;
+        let Some(position) = members.iter().position(|member| member.id == repo.id) else {
+            continue;
+        };
+        for member in &members[..position] {
+            let answer = member_index(state, member, &lower)
+                .await
+                .map_err(internal)?;
+            match decide(member_state(&answer)) {
+                Decision::Own => {
+                    return Err(AppError::Conflict(format!(
+                        "\"{}\" is owned by higher-precedence repository \"{}\" in virtual \"{virtual_name}\"",
+                        name.as_str(),
+                        member.name
+                    )));
+                }
+                Decision::FailClosed => {
+                    return Err(AppError::Unavailable(format!(
+                        "cannot verify name ownership: upstream \"{}\" unavailable",
+                        member.name
+                    )));
+                }
+                Decision::Skip => {}
+            }
+        }
+        for member in members.iter().skip(position + 1) {
+            let answer = member_index(state, member, &lower)
+                .await
+                .map_err(internal)?;
+            if decide(member_state(&answer)) == Decision::Own {
+                warnings.push(format!(
+                    "\"{}\" also exists in \"{}\"; this publish shadows it in virtual \"{virtual_name}\"",
+                    name.as_str(),
+                    member.name
+                ));
+            }
+        }
+    }
+    Ok(warnings)
 }
 
 /// Rejects a publish whose normalized name belongs to another crate, or whose
@@ -261,6 +332,85 @@ pub async fn set_yanked(
         actor,
         action,
         &format!("{}/{name_lower}/{vers}", repo.name),
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Deletes one version of a local crate. The crate row stays, so a crate left
+/// with no versions is a tombstone that still owns its name. Blobs are kept.
+/// Returns `false` when the version does not exist.
+///
+/// # Errors
+///
+/// Returns an error if the delete or the audit insert fails.
+pub async fn delete_version(
+    pool: &PgPool,
+    repo: &RepoRow,
+    name_lower: &str,
+    vers: &str,
+    actor: &str,
+) -> Result<bool> {
+    let Ok(version) = semver::Version::parse(vers) else {
+        return Ok(false);
+    };
+    let key = version_key(&version);
+    let mut tx = pool.begin().await?;
+    let deleted = sqlx::query(
+        "DELETE FROM crate_versions cv USING crates c \
+         WHERE cv.crate_id = c.id AND c.repo_id = $1 AND c.name_lower = $2 AND cv.version_key = $3",
+    )
+    .bind(repo.id)
+    .bind(name_lower)
+    .bind(&key)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if deleted == 0 {
+        return Ok(false);
+    }
+    audit::record(
+        &mut *tx,
+        actor,
+        "crate.delete_version",
+        &format!("{}/{name_lower}/{vers}", repo.name),
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Releases a name from a local repo: deletes its crate row and every version
+/// under it, so lower members may own the name again. Blobs are kept.
+/// Returns `false` when the repo holds no such crate.
+///
+/// # Errors
+///
+/// Returns an error if the delete or the audit insert fails.
+pub async fn release_name(
+    pool: &PgPool,
+    repo: &RepoRow,
+    name_lower: &str,
+    actor: &str,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let deleted = sqlx::query("DELETE FROM crates WHERE repo_id = $1 AND name_lower = $2")
+        .bind(repo.id)
+        .bind(name_lower)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if deleted == 0 {
+        return Ok(false);
+    }
+    audit::record(
+        &mut *tx,
+        actor,
+        "crate.release_name",
+        &format!("{}/{name_lower}", repo.name),
         json!({}),
     )
     .await?;

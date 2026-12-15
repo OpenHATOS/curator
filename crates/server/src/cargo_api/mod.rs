@@ -1,7 +1,7 @@
 //! Cargo registry protocol routes, served under `/r/{repo}`.
 //!
-//! Every handler resolves the repo and matches on its kind. Local and remote
-//! repos are served. Virtual repos answer 404 until their task adds dispatch.
+//! Every handler resolves the repo and matches on its kind. Virtual repos
+//! delegate to their precedence walk in `repos::virtual_`.
 
 mod config_json;
 mod download;

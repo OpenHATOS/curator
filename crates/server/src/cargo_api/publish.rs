@@ -14,7 +14,7 @@ use curator_core::{
 };
 use serde_json::{Value, json};
 
-use super::{repo_named, require_cargo, settings_and_base, unsupported};
+use super::{repo_named, require_cargo, settings_and_base};
 use crate::{auth::MaybePrincipal, error::AppError, repos::local, state::AppState};
 
 /// The body limit is applied by the router from `max_publish_bytes`. An
@@ -31,19 +31,30 @@ pub async fn publish(
         .actor
         .clone();
     let repo = repo_named(&state, &repo_name).await?;
-
-    let warnings = match repo.kind {
-        RepoKind::Local => {
-            let req = publish_request(body)?;
-            local::publish(&state, &repo, &actor, req).await?
-        }
-        RepoKind::Remote => {
+    // A virtual repo publishes only to its default target.
+    let target = if repo.kind == RepoKind::Virtual {
+        let Some(target) = repo.virtual_settings().default_publish_target else {
             return Err(AppError::MethodNotAllowed(format!(
-                "publishing to remote repository {:?} is not supported",
+                "virtual repository {:?} has no default publish target",
                 repo.name
             )));
+        };
+        repo_named(&state, &target).await?
+    } else {
+        repo
+    };
+
+    let warnings = match target.kind {
+        RepoKind::Local => {
+            let req = publish_request(body)?;
+            local::publish(&state, &target, &actor, req).await?
         }
-        RepoKind::Virtual => return Err(unsupported()),
+        RepoKind::Remote | RepoKind::Virtual => {
+            return Err(AppError::MethodNotAllowed(format!(
+                "publishing to repository {:?} is not supported",
+                target.name
+            )));
+        }
     };
     Ok(Json(json!({
         "warnings": {

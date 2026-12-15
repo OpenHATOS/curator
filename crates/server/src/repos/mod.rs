@@ -5,8 +5,14 @@ pub mod model;
 pub mod remote;
 pub mod singleflight;
 pub mod upstream;
+pub mod virtual_;
 
+use anyhow::{Result, bail};
+use curator_core::{api::RepoKind, precedence::MemberState};
 use serde_json::Value;
+
+use crate::state::AppState;
+use model::RepoRow;
 
 /// What a repo knows about one crate's sparse index file.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,4 +38,62 @@ pub enum Download {
     BadGateway(String),
     /// The repo could not answer, with a reason for the client.
     Unavailable(String),
+}
+
+/// Maps a member's answer to the precedence state used by [`decide`].
+///
+/// A found crate counts as owned even when it has no versions: a tombstone
+/// still blocks lower members.
+///
+/// [`decide`]: curator_core::precedence::decide
+#[must_use]
+pub fn member_state(answer: &IndexAnswer) -> MemberState {
+    match answer {
+        IndexAnswer::Found { .. } => MemberState::Owns,
+        IndexAnswer::NotFound => MemberState::Absent,
+        IndexAnswer::Unavailable(_) => MemberState::Unavailable,
+    }
+}
+
+/// The index answer of one member repo for a crate name.
+///
+/// # Errors
+///
+/// Returns an error for a database failure, or when the member is itself a
+/// virtual repo, which the admin API must never allow.
+pub async fn member_index(
+    state: &AppState,
+    member: &RepoRow,
+    name_lower: &str,
+) -> Result<IndexAnswer> {
+    match member.kind {
+        RepoKind::Local => local::index(&state.pool, member, name_lower).await,
+        RepoKind::Remote => remote::index(state, member, name_lower).await,
+        RepoKind::Virtual => bail!(
+            "virtual repository {:?} is a member of a virtual repository",
+            member.name
+        ),
+    }
+}
+
+/// The download answer of one member repo for a `.crate`.
+///
+/// # Errors
+///
+/// Returns an error for a database or storage failure, or when the member is
+/// a virtual repo.
+pub async fn member_download(
+    state: &AppState,
+    member: &RepoRow,
+    name_lower: &str,
+    vers: &str,
+) -> Result<Download> {
+    match member.kind {
+        RepoKind::Local => local::download(&state.pool, member, name_lower, vers).await,
+        RepoKind::Remote => remote::download(state, member, name_lower, vers).await,
+        RepoKind::Virtual => bail!(
+            "virtual repository {:?} is a member of a virtual repository",
+            member.name
+        ),
+    }
 }

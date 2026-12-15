@@ -7,11 +7,11 @@ use axum::{
 };
 use curator_core::{api::RepoKind, index::render_index_file, name::parse_index_path};
 
-use super::{repo_named, require_read_cargo, settings_and_base, unsupported};
+use super::{repo_named, require_read_cargo, settings_and_base};
 use crate::{
     auth::{MaybePrincipal, sha256_hex},
     error::AppError,
-    repos::{IndexAnswer, local, remote},
+    repos::{IndexAnswer, local, remote, virtual_},
     state::AppState,
 };
 
@@ -35,7 +35,9 @@ pub async fn index(
         RepoKind::Remote => remote::index(&state, &repo, &name)
             .await
             .map_err(AppError::Internal)?,
-        RepoKind::Virtual => return Err(unsupported()),
+        RepoKind::Virtual => virtual_::index(&state, &repo, &name)
+            .await
+            .map_err(AppError::Internal)?,
     };
     match answer {
         IndexAnswer::Found { lines, .. } if !lines.is_empty() => {

@@ -8,11 +8,11 @@ use axum::{
 };
 use curator_core::{api::RepoKind, name::CrateName};
 
-use super::{repo_named, require_read_cargo, settings_and_base, unsupported};
+use super::{repo_named, require_read_cargo, settings_and_base};
 use crate::{
     auth::MaybePrincipal,
     error::AppError,
-    repos::{Download, local, remote},
+    repos::{Download, local, remote, virtual_},
     state::AppState,
 };
 
@@ -36,7 +36,10 @@ pub async fn download(
         RepoKind::Remote => remote::download(&state, &repo, &name.lower(), &version)
             .await
             .map_err(AppError::Internal)?,
-        RepoKind::Virtual => return Err(unsupported()),
+        // Boxed: the nested member download makes this future large.
+        RepoKind::Virtual => Box::pin(virtual_::download(&state, &repo, &name.lower(), &version))
+            .await
+            .map_err(AppError::Internal)?,
     };
     match answer {
         Download::Blob { sha256 } => {

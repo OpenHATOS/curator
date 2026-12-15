@@ -1,5 +1,8 @@
 //! `GET /r/{repo}/api/v1/crates?q=&per_page=`: search crate names.
 
+use std::collections::BTreeMap;
+
+use anyhow::bail;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -10,8 +13,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{repo_named, require_read_cargo, settings_and_base, unsupported};
-use crate::{auth::MaybePrincipal, error::AppError, repos::model::RepoRow, state::AppState};
+use super::{repo_named, require_read_cargo, settings_and_base};
+use crate::{
+    auth::MaybePrincipal,
+    error::AppError,
+    repos::model::{self, RepoRow},
+    state::AppState,
+};
 
 const DEFAULT_PER_PAGE: u32 = 10;
 const MAX_PER_PAGE: u32 = 100;
@@ -38,39 +46,49 @@ pub async fn search(
         .unwrap_or(DEFAULT_PER_PAGE)
         .clamp(1, MAX_PER_PAGE);
 
-    let (crates, total) = match repo.kind {
+    let hits = match repo.kind {
         // A remote repo searches only the crates already cached from upstream.
-        RepoKind::Local | RepoKind::Remote => local_search(&state.pool, &repo, &query, per_page)
+        RepoKind::Local | RepoKind::Remote => repo_hits(&state.pool, repo.id, &query)
             .await
             .map_err(AppError::Internal)?,
-        RepoKind::Virtual => return Err(unsupported()),
+        RepoKind::Virtual => virtual_hits(&state.pool, &repo, &query)
+            .await
+            .map_err(AppError::Internal)?,
     };
+    let total = hits.len();
+    let crates: Vec<Value> = hits
+        .iter()
+        .take(usize::try_from(per_page).unwrap_or(usize::MAX))
+        .map(|hit| json!({ "name": hit.name, "max_version": hit.max_version, "description": "" }))
+        .collect();
     Ok(Json(json!({
         "crates": crates,
         "meta": { "total": total },
     })))
 }
 
-/// Crates stored in a repo whose lowercased name contains `query`, with their
-/// highest version. Also returns the total number of matches.
-async fn local_search(
-    pool: &PgPool,
-    repo: &RepoRow,
-    query: &str,
-    per_page: u32,
-) -> anyhow::Result<(Vec<Value>, i64)> {
-    let candidates: Vec<(i64, String, i64)> = sqlx::query_as(
-        "SELECT c.id, c.name, count(*) OVER () FROM crates c \
+/// A crate a search matched, with the highest version held by the repo that
+/// answers for it.
+struct Hit {
+    name_lower: String,
+    name: String,
+    max_version: String,
+}
+
+/// Every crate in one repo whose lowercased name contains `query`, sorted by
+/// lowercased name. Crates with no versions and no parseable version are left
+/// out.
+async fn repo_hits(pool: &PgPool, repo_id: i64, query: &str) -> anyhow::Result<Vec<Hit>> {
+    let candidates: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT c.id, c.name, c.name_lower FROM crates c \
          WHERE c.repo_id = $1 AND strpos(c.name_lower, $2) > 0 \
            AND EXISTS (SELECT 1 FROM crate_versions cv WHERE cv.crate_id = c.id) \
-         ORDER BY c.name_lower LIMIT $3",
+         ORDER BY c.name_lower",
     )
-    .bind(repo.id)
+    .bind(repo_id)
     .bind(query)
-    .bind(i64::from(per_page))
     .fetch_all(pool)
     .await?;
-    let total = candidates.first().map_or(0, |row| row.2);
 
     let ids: Vec<i64> = candidates.iter().map(|row| row.0).collect();
     let versions: Vec<(i64, String, bool)> = sqlx::query_as(
@@ -81,14 +99,36 @@ async fn local_search(
     .fetch_all(pool)
     .await?;
 
-    let crates = candidates
+    Ok(candidates
         .into_iter()
-        .filter_map(|(id, name, _)| {
-            let max = max_version(versions.iter().filter(|v| v.0 == id))?;
-            Some(json!({ "name": name, "max_version": max, "description": "" }))
+        .filter_map(|(id, name, name_lower)| {
+            let max_version = max_version(versions.iter().filter(|v| v.0 == id))?;
+            Some(Hit {
+                name_lower,
+                name,
+                max_version,
+            })
         })
-        .collect();
-    Ok((crates, total))
+        .collect())
+}
+
+/// The union of the matches of every member of a virtual repo, sorted by
+/// lowercased name. A name held by several members appears once, with the
+/// version of the first member in precedence order.
+async fn virtual_hits(pool: &PgPool, v: &RepoRow, query: &str) -> anyhow::Result<Vec<Hit>> {
+    let mut merged: BTreeMap<String, Hit> = BTreeMap::new();
+    for member in model::members(pool, v.id).await? {
+        if member.kind == RepoKind::Virtual {
+            bail!(
+                "virtual repository {:?} is a member of a virtual repository",
+                member.name
+            );
+        }
+        for hit in repo_hits(pool, member.id, query).await? {
+            merged.entry(hit.name_lower.clone()).or_insert(hit);
+        }
+    }
+    Ok(merged.into_values().collect())
 }
 
 /// The highest non-yanked version, or the highest of all when every version

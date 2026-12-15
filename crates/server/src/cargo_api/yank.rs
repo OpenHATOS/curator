@@ -12,7 +12,12 @@ use super::{repo_named, require_cargo, settings_and_base, unsupported};
 use crate::{
     auth::MaybePrincipal,
     error::AppError,
-    repos::{local, remote},
+    repos::{
+        local,
+        model::RepoRow,
+        remote,
+        virtual_::{fail_closed_message, resolve},
+    },
     state::AppState,
 };
 
@@ -52,7 +57,8 @@ async fn set_state(
     let (_, base) = settings_and_base(state, headers).await?;
     let repo = repo_named(state, repo_name).await?;
     // A remote repo's yank state is an override of the upstream's, so only an
-    // admin may change it. Local repos use the publish scope.
+    // admin may change it. Local repos use the publish scope. A virtual repo
+    // writes to its owner, so its scope depends on the owner (see below).
     let need = match repo.kind {
         RepoKind::Remote => Scope::Admin,
         RepoKind::Local | RepoKind::Virtual => Scope::Publish,
@@ -61,10 +67,21 @@ async fn set_state(
     let Ok(name) = CrateName::parse(name) else {
         return Err(AppError::NotFound("crate not found".into()));
     };
+    let name_lower = name.lower();
 
-    let found = match repo.kind {
+    let target = if repo.kind == RepoKind::Virtual {
+        let owner = virtual_owner(state, &repo, &name_lower).await?;
+        if owner.kind == RepoKind::Remote {
+            require_cargo(principal, Scope::Admin, &base)?;
+        }
+        owner
+    } else {
+        repo
+    };
+
+    let found = match target.kind {
         RepoKind::Local => {
-            local::set_yanked(&state.pool, &repo, &name.lower(), version, yanked, &actor)
+            local::set_yanked(&state.pool, &target, &name_lower, version, yanked, &actor)
                 .await
                 .map_err(AppError::Internal)?
         }
@@ -73,8 +90,8 @@ async fn set_state(
             // regardless of what the upstream says.
             remote::set_yank_override(
                 &state.pool,
-                &repo,
-                &name.lower(),
+                &target,
+                &name_lower,
                 version,
                 Some(yanked),
                 &actor,
@@ -88,4 +105,23 @@ async fn set_state(
         return Err(AppError::NotFound("version not found".into()));
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// The member of a virtual repo that owns `name_lower`, the one a yank is
+/// routed to. No owner is a 404, and a fail-closed walk is a 503.
+async fn virtual_owner(
+    state: &AppState,
+    repo: &RepoRow,
+    name_lower: &str,
+) -> Result<RepoRow, AppError> {
+    let walk = resolve(state, repo, name_lower)
+        .await
+        .map_err(AppError::Internal)?;
+    match (walk.owner, walk.fail_closed_at) {
+        (Some((owner, _)), _) => Ok(owner),
+        (None, Some(member)) => Err(AppError::Unavailable(fail_closed_message(
+            &member, name_lower,
+        ))),
+        (None, None) => Err(AppError::NotFound("crate not found".into())),
+    }
 }
