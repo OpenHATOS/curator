@@ -10,6 +10,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { version = "0.4.46", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.21"
+utoipa = { version = "6.0.0", features = ["chrono"], optional = true }
+
+[features]
+openapi = ["dep:utoipa"]
