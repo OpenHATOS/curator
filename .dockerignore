@@ -1,0 +1,10 @@
+.git
+.superpowers
+target
+data
+docs
+web
+.env
+.env.*
+!.env.example
+*.log

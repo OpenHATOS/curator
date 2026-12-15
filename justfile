@@ -15,3 +15,9 @@ test:
 
 lint:
     cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
+
+e2e:
+    scripts/e2e.sh
+
+image:
+    podman build -t curator:dev .
