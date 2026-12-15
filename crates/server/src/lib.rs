@@ -1,5 +1,6 @@
 //! Server library: HTTP routes, storage and repository logic for curator.
 
+pub mod admin;
 pub mod audit;
 pub mod auth;
 pub mod blob;
@@ -13,29 +14,24 @@ pub mod settings;
 pub mod state;
 
 use axum::{
-    Json, Router,
+    Router,
     extract::{DefaultBodyLimit, State},
-    routing::{get, post},
+    routing::get,
 };
-use curator_core::{api::TokenInfo, scope::Scope};
+use utoipa::OpenApi;
+use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::{
-    auth::{MaybePrincipal, require, session, tokens},
-    config::Config,
-    error::AppError,
-    state::AppState,
-};
+use crate::{auth::session, config::Config, error::AppError, state::AppState};
 
 /// Build the HTTP router.
 pub fn build_router(state: AppState) -> Router {
     let publish_limit = state.config.max_publish_bytes;
+    let (api, openapi) = api_router().split_for_parts();
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
-        .route("/api/v1/auth/login", post(session::login))
-        .route("/api/v1/auth/logout", post(session::logout))
-        .route("/api/v1/auth/me", get(session::me))
-        .route("/api/v1/admin/tokens", get(admin_tokens_stub))
+        .merge(api)
+        .merge(admin::openapi::route(openapi))
         .nest(
             "/r/{repo}",
             cargo_api::router().layer(DefaultBodyLimit::max(publish_limit)),
@@ -43,16 +39,14 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Stub until the admin API lands (Task 12): lists tokens for admin callers.
-async fn admin_tokens_stub(
-    State(state): State<AppState>,
-    principal: MaybePrincipal,
-) -> Result<Json<Vec<TokenInfo>>, AppError> {
-    require(&principal.0, Scope::Admin)?;
-    let tokens = tokens::list(&state.pool)
-        .await
-        .map_err(AppError::Internal)?;
-    Ok(Json(tokens))
+/// The JSON API routes. Each annotated handler adds its path to the `OpenAPI`
+/// document.
+fn api_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::with_openapi(admin::openapi::ApiDoc::openapi())
+        .routes(routes!(session::login))
+        .routes(routes!(session::logout))
+        .routes(routes!(session::me))
+        .merge(admin::router())
 }
 
 async fn healthz() -> &'static str {

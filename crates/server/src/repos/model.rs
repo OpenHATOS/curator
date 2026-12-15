@@ -1,6 +1,7 @@
 //! Database model for repositories and virtual-repo membership.
 
 use anyhow::{Result, bail};
+use chrono::{DateTime, Utc};
 use curator_core::api::{RemoteSettings, RepoKind, VirtualSettings};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ pub struct RepoRow {
     pub name: String,
     pub kind: RepoKind,
     pub settings: Value,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, FromRow)]
@@ -28,6 +30,7 @@ struct RawRepo {
     name: String,
     kind: String,
     settings: Value,
+    created_at: DateTime<Utc>,
 }
 
 impl TryFrom<RawRepo> for RepoRow {
@@ -39,6 +42,7 @@ impl TryFrom<RawRepo> for RepoRow {
             name: raw.name,
             kind: parse_kind(&raw.kind)?,
             settings: raw.settings,
+            created_at: raw.created_at,
         })
     }
 }
@@ -141,7 +145,7 @@ fn parse_kind(text: &str) -> Result<RepoKind> {
 /// Returns an error if the query fails or a stored kind is unknown.
 pub async fn get_repo(pool: &PgPool, name: &str) -> Result<Option<RepoRow>> {
     sqlx::query_as::<_, RawRepo>(
-        "SELECT id, name, kind, settings FROM repositories WHERE name = $1",
+        "SELECT id, name, kind, settings, created_at FROM repositories WHERE name = $1",
     )
     .bind(name)
     .fetch_optional(pool)
@@ -163,7 +167,7 @@ pub async fn create_repo(
 ) -> Result<RepoRow> {
     let raw = sqlx::query_as::<_, RawRepo>(
         "INSERT INTO repositories (name, kind, settings) VALUES ($1, $2, $3) \
-         RETURNING id, name, kind, settings",
+         RETURNING id, name, kind, settings, created_at",
     )
     .bind(name)
     .bind(kind_str(kind))
@@ -199,6 +203,22 @@ pub async fn set_members(pool: &PgPool, virtual_id: i64, member_ids: &[i64]) -> 
     Ok(())
 }
 
+/// Every repo, ordered by name.
+///
+/// # Errors
+///
+/// Returns an error if the query fails or a stored kind is unknown.
+pub async fn list_repos(pool: &PgPool) -> Result<Vec<RepoRow>> {
+    sqlx::query_as::<_, RawRepo>(
+        "SELECT id, name, kind, settings, created_at FROM repositories ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(RepoRow::try_from)
+    .collect()
+}
+
 /// The members of a virtual repo, in precedence order.
 ///
 /// # Errors
@@ -206,7 +226,7 @@ pub async fn set_members(pool: &PgPool, virtual_id: i64, member_ids: &[i64]) -> 
 /// Returns an error if the query fails or a stored kind is unknown.
 pub async fn members(pool: &PgPool, virtual_id: i64) -> Result<Vec<RepoRow>> {
     sqlx::query_as::<_, RawRepo>(
-        "SELECT r.id, r.name, r.kind, r.settings \
+        "SELECT r.id, r.name, r.kind, r.settings, r.created_at \
          FROM virtual_members vm JOIN repositories r ON r.id = vm.member_id \
          WHERE vm.virtual_id = $1 ORDER BY vm.position",
     )

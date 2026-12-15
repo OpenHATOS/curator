@@ -210,7 +210,8 @@ pub struct UpstreamHealth {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    pub last_checked_at: DateTime<Utc>,
+    /// `None` for a repo that has never been checked.
+    pub last_checked_at: Option<DateTime<Utc>>,
 }
 
 /// Counts and upstream health for the admin dashboard.

@@ -78,6 +78,16 @@ pub async fn principal(pool: &PgPool, cookie: &str) -> anyhow::Result<Option<Pri
 ///
 /// Returns `Unauthorized` (after a fixed delay) for a wrong username or
 /// password. Returns `Internal` if the database or hashing fails.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/login",
+    tag = "auth",
+    request_body = Login,
+    responses(
+        (status = 200, description = "Signed in; the session cookie is set", body = Me),
+        (status = 401, description = "Wrong username or password"),
+    )
+)]
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -128,6 +138,12 @@ pub async fn login(
 /// # Errors
 ///
 /// Returns `Internal` if the database or settings lookup fails.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/logout",
+    tag = "auth",
+    responses((status = 204, description = "Signed out; the cookie is cleared"))
+)]
 pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -150,6 +166,15 @@ pub async fn logout(
 /// # Errors
 ///
 /// Returns `Unauthorized` when there is no valid session or token.
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/me",
+    tag = "auth",
+    responses(
+        (status = 200, description = "The caller", body = Me),
+        (status = 401, description = "No valid session or token"),
+    )
+)]
 pub async fn me(principal: MaybePrincipal) -> Result<Json<Me>, AppError> {
     let principal = principal.0.ok_or(AppError::Unauthorized)?;
     Ok(Json(Me {
