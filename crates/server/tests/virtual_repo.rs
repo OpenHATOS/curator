@@ -560,3 +560,120 @@ async fn search_unions_members_first_member_wins(pool: PgPool) {
         vec![("demo", "0.1.0"), ("other", "1.0.0"), ("serde", "1.0.0")]
     );
 }
+
+/// Publishes `demo 0.1.0` to private, then ranks crates-io (answering 500 for
+/// every index request) above private. Returns the app.
+async fn fail_closed_fixture(pool: &PgPool) -> TestApp {
+    let upstream = MockServer::start().await;
+    mount_config(&upstream).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path("demo"))))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&upstream)
+        .await;
+    let app = spawn(pool.clone()).await;
+    point_crates_io(pool, &upstream, 300).await;
+    let response = publish(&app, PRIVATE, "demo", "0.1.0", NO_DEPS, &app.admin_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    set_order(pool, &[CRATES_IO, PRIVATE]).await;
+    app
+}
+
+#[sqlx::test]
+async fn download_fails_closed_without_serving_local_blob(pool: PgPool) {
+    let app = fail_closed_fixture(&pool).await;
+
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{}/r/{VIRTUAL}/api/v1/crates/demo/0.1.0/download",
+            app.base
+        ))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("download request");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response.text().await.expect("body");
+    assert_eq!(
+        detail(&body),
+        r#"upstream for "crates-io" unavailable and "demo" not cached"#
+    );
+    // The local copy exists, but the walk stopped at crates-io.
+    let (_, index) = get_index(&app, PRIVATE, "demo", Some(&app.admin_token)).await;
+    assert_eq!(served_lines(&index).len(), 1, "{index}");
+}
+
+#[sqlx::test]
+async fn yank_and_unyank_fail_closed_leave_state_unchanged(pool: PgPool) {
+    let app = fail_closed_fixture(&pool).await;
+    let client = reqwest::Client::new();
+    let virtual_url = format!("{}/r/{VIRTUAL}/api/v1/crates/demo/0.1.0", app.base);
+
+    let yank = client
+        .delete(format!("{virtual_url}/yank"))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("yank request");
+    assert_eq!(yank.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let (_, index) = get_index(&app, PRIVATE, "demo", Some(&app.admin_token)).await;
+    assert_eq!(served_lines(&index)[0]["yanked"], json!(false));
+
+    // Yank directly on the local repo, then try to unyank through the virtual.
+    let direct = client
+        .delete(format!(
+            "{}/r/{PRIVATE}/api/v1/crates/demo/0.1.0/yank",
+            app.base
+        ))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("direct yank request");
+    assert_eq!(direct.status(), StatusCode::OK);
+
+    let unyank = client
+        .put(format!("{virtual_url}/unyank"))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("unyank request");
+    assert_eq!(unyank.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let (_, index) = get_index(&app, PRIVATE, "demo", Some(&app.admin_token)).await;
+    assert_eq!(served_lines(&index)[0]["yanked"], json!(true));
+    assert_eq!(audit_count(&pool, "crate.yank").await, 1);
+}
+
+#[sqlx::test]
+async fn owner_lacking_version_is_404_without_fallthrough(pool: PgPool) {
+    let upstream = MockServer::start().await;
+    mount_config(&upstream).await;
+    mount_upstream_index(
+        &upstream,
+        "demo",
+        index_body(&[line("demo", "0.2.0", "aa")]),
+    )
+    .await;
+    let app = spawn(pool.clone()).await;
+    point_crates_io(&pool, &upstream, 300).await;
+    // Private owns demo (0.1.0) and ranks first; crates-io has 0.2.0 below it.
+    let response = publish(&app, PRIVATE, "demo", "0.1.0", NO_DEPS, &app.admin_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    set_order(&pool, &[PRIVATE, CRATES_IO]).await;
+
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{}/r/{VIRTUAL}/api/v1/crates/demo/0.2.0/download",
+            app.base
+        ))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("download request");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let (_, index) = virtual_index(&app, "demo").await;
+    let versions: Vec<Value> = served_lines(&index)
+        .iter()
+        .map(|l| l["vers"].clone())
+        .collect();
+    assert_eq!(versions, vec![json!("0.1.0")], "{index}");
+}
