@@ -2,6 +2,9 @@
 
 pub mod local;
 pub mod model;
+pub mod remote;
+pub mod singleflight;
+pub mod upstream;
 
 use serde_json::Value;
 
@@ -25,6 +28,8 @@ pub enum Download {
     Blob { sha256: String },
     /// The repo has no such version.
     NotFound,
+    /// The upstream sent bytes that fail their checksum. Nothing was stored.
+    BadGateway(String),
     /// The repo could not answer, with a reason for the client.
     Unavailable(String),
 }

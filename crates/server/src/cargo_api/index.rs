@@ -11,7 +11,7 @@ use super::{repo_named, require_read_cargo, settings_and_base, unsupported};
 use crate::{
     auth::{MaybePrincipal, sha256_hex},
     error::AppError,
-    repos::{IndexAnswer, local},
+    repos::{IndexAnswer, local, remote},
     state::AppState,
 };
 
@@ -32,7 +32,10 @@ pub async fn index(
         RepoKind::Local => local::index(&state.pool, &repo, &name)
             .await
             .map_err(AppError::Internal)?,
-        RepoKind::Remote | RepoKind::Virtual => return Err(unsupported()),
+        RepoKind::Remote => remote::index(&state, &repo, &name)
+            .await
+            .map_err(AppError::Internal)?,
+        RepoKind::Virtual => return Err(unsupported()),
     };
     match answer {
         IndexAnswer::Found { lines, .. } if !lines.is_empty() => {

@@ -295,6 +295,16 @@ pub async fn download(
     let Some((version_id, Some(sha256))) = row else {
         return Ok(Download::NotFound);
     };
+    record_download(pool, version_id).await?;
+    Ok(Download::Blob { sha256 })
+}
+
+/// Counts one download of a version for today.
+///
+/// # Errors
+///
+/// Returns an error if the upsert fails.
+pub async fn record_download(pool: &PgPool, version_id: i64) -> Result<()> {
     sqlx::query(
         "INSERT INTO download_counts (version_id, day, count) VALUES ($1, CURRENT_DATE, 1) \
          ON CONFLICT (version_id, day) DO UPDATE SET count = download_counts.count + 1",
@@ -302,5 +312,5 @@ pub async fn download(
     .bind(version_id)
     .execute(pool)
     .await?;
-    Ok(Download::Blob { sha256 })
+    Ok(())
 }

@@ -19,6 +19,7 @@ pub enum AppError {
         login_url: String,
     },
     Forbidden,
+    MethodNotAllowed(String),
     Conflict(String),
     PayloadTooLarge,
     BadGateway(String),
@@ -33,6 +34,7 @@ impl AppError {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized | Self::UnauthorizedCargo { .. } => StatusCode::UNAUTHORIZED,
             Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
@@ -46,6 +48,7 @@ impl AppError {
             Self::NotFound(m)
             | Self::BadRequest(m)
             | Self::Conflict(m)
+            | Self::MethodNotAllowed(m)
             | Self::BadGateway(m)
             | Self::Unavailable(m) => m.clone(),
             Self::Unauthorized | Self::UnauthorizedCargo { .. } => "unauthorized".into(),

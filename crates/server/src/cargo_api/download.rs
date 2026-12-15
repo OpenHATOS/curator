@@ -12,7 +12,7 @@ use super::{repo_named, require_read_cargo, settings_and_base, unsupported};
 use crate::{
     auth::MaybePrincipal,
     error::AppError,
-    repos::{Download, local},
+    repos::{Download, local, remote},
     state::AppState,
 };
 
@@ -33,7 +33,10 @@ pub async fn download(
         RepoKind::Local => local::download(&state.pool, &repo, &name.lower(), &version)
             .await
             .map_err(AppError::Internal)?,
-        RepoKind::Remote | RepoKind::Virtual => return Err(unsupported()),
+        RepoKind::Remote => remote::download(&state, &repo, &name.lower(), &version)
+            .await
+            .map_err(AppError::Internal)?,
+        RepoKind::Virtual => return Err(unsupported()),
     };
     match answer {
         Download::Blob { sha256 } => {
@@ -58,6 +61,7 @@ pub async fn download(
                 .into_response())
         }
         Download::NotFound => Err(AppError::NotFound("version not found".into())),
+        Download::BadGateway(message) => Err(AppError::BadGateway(message)),
         Download::Unavailable(message) => Err(AppError::Unavailable(message)),
     }
 }

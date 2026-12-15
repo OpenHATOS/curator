@@ -39,10 +39,11 @@ pub async fn search(
         .clamp(1, MAX_PER_PAGE);
 
     let (crates, total) = match repo.kind {
-        RepoKind::Local => local_search(&state.pool, &repo, &query, per_page)
+        // A remote repo searches only the crates already cached from upstream.
+        RepoKind::Local | RepoKind::Remote => local_search(&state.pool, &repo, &query, per_page)
             .await
             .map_err(AppError::Internal)?,
-        RepoKind::Remote | RepoKind::Virtual => return Err(unsupported()),
+        RepoKind::Virtual => return Err(unsupported()),
     };
     Ok(Json(json!({
         "crates": crates,
@@ -50,7 +51,7 @@ pub async fn search(
     })))
 }
 
-/// Crates of a local repo whose lowercased name contains `query`, with their
+/// Crates stored in a repo whose lowercased name contains `query`, with their
 /// highest version. Also returns the total number of matches.
 async fn local_search(
     pool: &PgPool,

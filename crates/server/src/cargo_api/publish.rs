@@ -37,7 +37,13 @@ pub async fn publish(
             let req = publish_request(body)?;
             local::publish(&state, &repo, &actor, req).await?
         }
-        RepoKind::Remote | RepoKind::Virtual => return Err(unsupported()),
+        RepoKind::Remote => {
+            return Err(AppError::MethodNotAllowed(format!(
+                "publishing to remote repository {:?} is not supported",
+                repo.name
+            )));
+        }
+        RepoKind::Virtual => return Err(unsupported()),
     };
     Ok(Json(json!({
         "warnings": {
