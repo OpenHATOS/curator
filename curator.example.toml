@@ -1,0 +1,10 @@
+# Example configuration for curator-server. Every key can also be set with a
+# CURATOR_ prefixed environment variable (for example CURATOR_ADMIN_PASSWORD).
+database_url = "postgres://curator:curator@localhost:54330/curator"
+listen_addr = "127.0.0.1:8080"
+# public_url = "https://registry.example.com/"
+data_dir = "data"
+# static_dir = "web/dist"
+max_publish_bytes = 10485760
+upstream_timeout_secs = 30
+admin_password = "change-me"

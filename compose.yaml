@@ -1,0 +1,19 @@
+services:
+  db:
+    image: docker.io/library/postgres:17
+    environment:
+      POSTGRES_USER: curator
+      POSTGRES_PASSWORD: curator
+      POSTGRES_DB: curator
+    ports:
+      - "54330:5432"
+    volumes:
+      - curator-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U curator"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  curator-pg:
