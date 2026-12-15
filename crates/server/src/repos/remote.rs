@@ -133,7 +133,6 @@ async fn revalidate(
     name_lower: &str,
     prior: Option<StateRow>,
 ) -> Result<IndexAnswer> {
-    let now = Utc::now();
     let etag = prior.as_ref().and_then(|st| st.etag.clone());
     let last_modified = prior.as_ref().and_then(|st| st.last_modified.clone());
     let fetched = state
@@ -145,6 +144,9 @@ async fn revalidate(
             last_modified.as_deref(),
         )
         .await;
+    // Stamp after the fetch: a slow or timed-out fetch must not look old, or
+    // the error backoff would already be over when the next waiter runs.
+    let now = Utc::now();
     match fetched {
         Ok(UpstreamIndex::Modified {
             body,

@@ -2,6 +2,8 @@ mod common;
 
 use std::time::Duration;
 
+use chrono::{DateTime, TimeDelta, Utc};
+
 use curator_core::{api::RepoKind, scope::Scope};
 use curator_server::{
     auth::tokens,
@@ -23,7 +25,7 @@ use wiremock::{
     matchers::{header as header_is, method, path},
 };
 
-use common::{TestApp, get_index, spawn};
+use common::{TestApp, get_index, spawn, spawn_with};
 
 const REPO: &str = "mirror";
 const CRATE_BYTES: &[u8] = b"pretend this is a .crate file";
@@ -606,4 +608,39 @@ async fn download_of_unknown_version_is_404(pool: PgPool) {
 
     let response = get_download(&app, "serde", "9.9.9", &app.admin_token).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn timed_out_upstream_stamps_error_after_fetch(pool: PgPool) {
+    let upstream = MockServer::start().await;
+    // The upstream answers after the 1 s client timeout, so every fetch fails.
+    Mock::given(method("GET"))
+        .and(path("/se/rd/serde"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3)))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let app = spawn_with(pool.clone(), |cfg| cfg.upstream_timeout_secs = 1).await;
+    create_mirror(&pool, settings(&upstream, 600, 300, true)).await;
+
+    let started: DateTime<Utc> = Utc::now();
+    let requests = (0..5).map(|_| get_index(&app, REPO, "serde", Some(&app.admin_token)));
+    for (status, _) in join_all(requests).await {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    // Exactly one upstream hit: the waiters are held by the error backoff.
+    upstream.verify().await;
+
+    // The error must be stamped after the timeout, not when the fetch began.
+    let stamped: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT last_checked_at FROM remote_index_state WHERE name_lower = 'serde'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("state row");
+    assert!(
+        stamped - started >= TimeDelta::milliseconds(900),
+        "error stamped {} ms after the request started",
+        (stamped - started).num_milliseconds()
+    );
 }
