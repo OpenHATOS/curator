@@ -12,6 +12,7 @@ pub mod error;
 pub mod repos;
 pub mod settings;
 pub mod state;
+pub mod static_ui;
 
 use axum::{
     Router,
@@ -26,6 +27,7 @@ use crate::{auth::session, config::Config, error::AppError, state::AppState};
 /// Build the HTTP router.
 pub fn build_router(state: AppState) -> Router {
     let publish_limit = state.config.max_publish_bytes;
+    let ui = static_ui::router(state.config.static_dir.as_deref());
     let (api, openapi) = api_router().split_for_parts();
     Router::new()
         .route("/healthz", get(healthz))
@@ -37,6 +39,7 @@ pub fn build_router(state: AppState) -> Router {
             cargo_api::router().layer(DefaultBodyLimit::max(publish_limit)),
         )
         .with_state(state)
+        .fallback_service(ui)
 }
 
 /// The JSON API routes. Each annotated handler adds its path to the `OpenAPI`

@@ -37,6 +37,8 @@ sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "tls-rustls
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
+tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 url = { version = "2.5.9", features = ["serde"] }
