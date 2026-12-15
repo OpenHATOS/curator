@@ -5,4 +5,5 @@ pub mod api;
 pub mod index;
 pub mod name;
 pub mod precedence;
+pub mod publish;
 pub mod scope;

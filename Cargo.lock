@@ -471,7 +471,9 @@ dependencies = [
 name = "curator-core"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "chrono",
+ "semver",
  "serde",
  "serde_json",
  "thiserror",
