@@ -20,7 +20,7 @@ use rand::Rng;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::{Principal, sha256_hex};
+use super::{MaybePrincipal, Principal, sha256_hex};
 use crate::{audit, error::AppError, settings, state::AppState};
 
 /// Name of the session cookie.
@@ -144,18 +144,17 @@ pub async fn logout(
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, clear)]).into_response())
 }
 
-/// `GET /api/v1/auth/me`. Returns the signed-in admin for a valid session.
+/// `GET /api/v1/auth/me`. Returns the caller: the admin username for a session
+/// (`"admin"`), or `token:<name>` for an API token.
 ///
 /// # Errors
 ///
-/// Returns `Unauthorized` when there is no live session cookie.
-pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Me>, AppError> {
-    let cookie = cookie_value(&headers).ok_or(AppError::Unauthorized)?;
-    let username = lookup_username(&state.pool, cookie)
-        .await
-        .map_err(AppError::Internal)?
-        .ok_or(AppError::Unauthorized)?;
-    Ok(Json(Me { username }))
+/// Returns `Unauthorized` when there is no valid session or token.
+pub async fn me(principal: MaybePrincipal) -> Result<Json<Me>, AppError> {
+    let principal = principal.0.ok_or(AppError::Unauthorized)?;
+    Ok(Json(Me {
+        username: principal.actor,
+    }))
 }
 
 /// Verifies a password in a blocking thread and returns the admin id on

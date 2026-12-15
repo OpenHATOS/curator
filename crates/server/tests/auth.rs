@@ -270,6 +270,29 @@ async fn session_cookie_is_secure_on_https_base(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn me_works_with_token(pool: PgPool) {
+    let app = common::spawn(pool.clone()).await;
+    let (_, token) = tokens::create(&pool, "ci", &[Scope::Read], None)
+        .await
+        .unwrap();
+    let c = reqwest::Client::new();
+
+    let me: Me = c
+        .get(format!("{}{ME}", app.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me.username, "token:ci");
+
+    let r = c.get(format!("{}{ME}", app.base)).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[sqlx::test]
 async fn last_used_updated_at_most_once_a_minute(pool: PgPool) {
     let _app = common::spawn(pool.clone()).await;
     let (info, token) = tokens::create(&pool, "usage", &[Scope::Read], None)
