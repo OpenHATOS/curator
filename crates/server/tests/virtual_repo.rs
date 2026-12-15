@@ -677,3 +677,22 @@ async fn owner_lacking_version_is_404_without_fallthrough(pool: PgPool) {
         .collect();
     assert_eq!(versions, vec![json!("0.1.0")], "{index}");
 }
+
+#[sqlx::test]
+async fn captive_portal_higher_member_fails_closed(pool: PgPool) {
+    let upstream = MockServer::start().await;
+    mount_config(&upstream).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path("demo"))))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>captive portal</html>"))
+        .mount(&upstream)
+        .await;
+    let app = spawn(pool.clone()).await;
+    point_crates_io(&pool, &upstream, 300).await;
+    let response = publish(&app, PRIVATE, "demo", "0.1.0", NO_DEPS, &app.admin_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    set_order(&pool, &[CRATES_IO, PRIVATE]).await;
+    let (status, body) = virtual_index(&app, "demo").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+}

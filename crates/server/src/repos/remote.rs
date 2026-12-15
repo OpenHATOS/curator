@@ -157,7 +157,21 @@ async fn revalidate(
                 etag,
                 last_modified,
             };
-            store_index(state, repo, name_lower, &body, &validators, now).await
+            let valid = parse_valid_lines(repo, name_lower, &body);
+            // A body with content but no index line is not an answer, such as
+            // a captive portal's HTML page. Treat it as an upstream error.
+            if valid.is_empty() && !body.trim().is_empty() {
+                return fail_fetch(
+                    state,
+                    repo,
+                    name_lower,
+                    now,
+                    prior.as_ref().and_then(|st| st.last_ok_status.as_deref()),
+                    "upstream index has no valid lines",
+                )
+                .await;
+            }
+            store_index(state, repo, name_lower, &valid, &validators, now).await
         }
         Ok(UpstreamIndex::NotModified) => {
             record_checked(
@@ -186,36 +200,42 @@ async fn revalidate(
             serve_rows(&state.pool, repo, name_lower, false).await
         }
         Err(err) => {
-            let message = err.to_string();
-            tracing::warn!(
-                repo = %repo.name,
-                crate_name = name_lower,
-                error = %message,
-                "upstream index fetch failed, serving cache"
-            );
-            record_error(&state.pool, repo.id, name_lower, now, &message).await?;
-            answer_after_error(
+            fail_fetch(
                 state,
                 repo,
                 name_lower,
+                now,
                 prior.as_ref().and_then(|st| st.last_ok_status.as_deref()),
-                &message,
+                &err.to_string(),
             )
             .await
         }
     }
 }
 
-/// Stores a 200 body: its versions, then the state as `ok`, in one transaction.
-async fn store_index(
+/// Records an upstream failure and answers from the cache. The validators and
+/// the last good status are left as they were.
+async fn fail_fetch(
     state: &AppState,
     repo: &RepoRow,
     name_lower: &str,
-    body: &str,
-    validators: &Validators,
     now: DateTime<Utc>,
+    last_ok_status: Option<&str>,
+    message: &str,
 ) -> Result<IndexAnswer> {
-    let settings = repo.remote_settings();
+    tracing::warn!(
+        repo = %repo.name,
+        crate_name = name_lower,
+        error = message,
+        "upstream index fetch failed, serving cache"
+    );
+    record_error(&state.pool, repo.id, name_lower, now, message).await?;
+    answer_after_error(state, repo, name_lower, last_ok_status, message).await
+}
+
+/// Parses a 200 body into the lines that can be stored, skipping and logging
+/// the rest.
+fn parse_valid_lines(repo: &RepoRow, name_lower: &str, body: &str) -> Vec<Stored> {
     let (lines, mut skipped) = parse_index_file(body);
     let mut valid = Vec::with_capacity(lines.len());
     for (line, raw) in lines {
@@ -242,12 +262,25 @@ async fn store_index(
             "skipped malformed lines in upstream index"
         );
     }
+    valid
+}
 
+/// Stores the valid lines of a 200 body: its versions, then the state as
+/// `ok`, in one transaction.
+async fn store_index(
+    state: &AppState,
+    repo: &RepoRow,
+    name_lower: &str,
+    valid: &[Stored],
+    validators: &Validators,
+    now: DateTime<Utc>,
+) -> Result<IndexAnswer> {
+    let settings = repo.remote_settings();
     let mut tx = state.pool.begin().await?;
     if let Some(first) = valid.first()
         && let Some(crate_id) = upsert_crate(&mut tx, repo.id, &first.name, name_lower).await?
     {
-        for row in &valid {
+        for row in valid {
             upsert_version(&mut tx, crate_id, row, settings.mirror_upstream_yanks).await?;
         }
     }

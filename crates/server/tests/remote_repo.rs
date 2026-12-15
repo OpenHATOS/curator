@@ -644,3 +644,55 @@ async fn timed_out_upstream_stamps_error_after_fetch(pool: PgPool) {
         (stamped - started).num_milliseconds()
     );
 }
+
+/// A 200 whose body has content but no index line is an upstream error, not a
+/// cached answer: a captive portal must not be recorded as the crate's index.
+#[sqlx::test]
+async fn captive_portal_200_is_upstream_error(pool: PgPool) {
+    let upstream = MockServer::start().await;
+    // One call only: a recorded `ok` would answer the second request as 404.
+    Mock::given(method("GET"))
+        .and(path("/se/rd/serde"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>captive portal</html>"))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let app = spawn(pool.clone()).await;
+    create_mirror(&pool, settings(&upstream, 600, 300, true)).await;
+
+    let (first, body) = get_index(&app, REPO, "serde", Some(&app.admin_token)).await;
+    assert_eq!(first, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (second, body) = get_index(&app, REPO, "serde", Some(&app.admin_token)).await;
+    assert_eq!(second, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    upstream.verify().await;
+}
+
+/// A captive-portal 200 after a good fetch serves the cached rows as stale and
+/// keeps the last good validators and status.
+#[sqlx::test]
+async fn captive_portal_after_good_fetch_serves_stale(pool: PgPool) {
+    let upstream = MockServer::start().await;
+    let cksum = cksum_of(CRATE_BYTES);
+    mount_index(
+        &upstream,
+        body(&[line("serde", "1.0.0", &cksum, false)]),
+        "\"v1\"",
+        Some(1),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/se/rd/serde"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>captive portal</html>"))
+        .mount(&upstream)
+        .await;
+    let app = spawn(pool.clone()).await;
+    // A zero TTL makes the second request revalidate.
+    create_mirror(&pool, settings(&upstream, 0, 0, true)).await;
+
+    // The first request caches the good index. The second revalidates.
+    let first = served_lines(&app).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    let served = served_lines(&app).await;
+    assert_eq!(served.len(), 1, "{served:?}");
+    assert_eq!(served[0]["vers"], json!("1.0.0"));
+}
