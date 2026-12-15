@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::Path, path::PathBuf};
 
 use figment::{
     Figment,
-    providers::{Env, Format, Toml},
+    providers::{Env, Format, Serialized, Toml},
 };
 use serde::Deserialize;
 use url::Url;
@@ -62,7 +62,9 @@ impl Config {
             figment = figment.merge(Toml::file_exact(path));
         }
         if let Ok(url) = std::env::var("DATABASE_URL") {
-            figment = figment.merge(("database_url", url));
+            // `Serialized::default` keeps this in the default profile. A
+            // `(key, value)` tuple is global, which would override `CURATOR_*`.
+            figment = figment.merge(Serialized::default("database_url", url));
         }
         Ok(figment.merge(Env::prefixed("CURATOR_")).extract()?)
     }
