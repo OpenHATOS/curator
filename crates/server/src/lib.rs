@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod blob;
 pub mod bootstrap;
 pub mod config;
 pub mod db;
