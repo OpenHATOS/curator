@@ -2,10 +2,11 @@
 // and not every test uses every helper, hence the allow.
 #![allow(dead_code)]
 
-use std::future::IntoFuture;
+use std::{future::IntoFuture, io::Write};
 
-use curator_core::scope::Scope;
+use curator_core::{name::index_path, scope::Scope};
 use curator_server::{auth::tokens, build_router, config::Config, state::AppState};
+use reqwest::StatusCode;
 use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -54,4 +55,94 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         admin_token,
         data_dir,
     }
+}
+
+/// Builds a `.crate` file: a gzipped tar holding `{name}-{vers}/Cargo.toml`.
+pub fn crate_bytes(name: &str, vers: &str) -> Vec<u8> {
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{vers}\"\n");
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(manifest.len() as u64);
+    header.set_mode(0o644);
+    tar.append_data(
+        &mut header,
+        format!("{name}-{vers}/Cargo.toml"),
+        manifest.as_bytes(),
+    )
+    .expect("append manifest");
+    let tar_bytes = tar.into_inner().expect("finish tar");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar_bytes).expect("gzip tar");
+    gz.finish().expect("finish gzip")
+}
+
+/// Encodes a publish body the way cargo does: a `u32` LE length and the JSON
+/// metadata, then a `u32` LE length and the `.crate` bytes. `deps_json` is a
+/// JSON array of dependencies in publish-metadata form.
+pub fn publish_body(name: &str, vers: &str, deps_json: &str, crate_file: &[u8]) -> Vec<u8> {
+    let meta = format!(
+        r#"{{"name":"{name}","vers":"{vers}","deps":{deps_json},"features":{{}},"authors":[],"description":null,"license":null,"links":null,"rust_version":null,"badges":{{}},"readme":null,"keywords":[],"categories":[]}}"#
+    );
+    let mut body = Vec::new();
+    body.extend(
+        u32::try_from(meta.len())
+            .expect("meta length")
+            .to_le_bytes(),
+    );
+    body.extend(meta.as_bytes());
+    body.extend(
+        u32::try_from(crate_file.len())
+            .expect("crate length")
+            .to_le_bytes(),
+    );
+    body.extend(crate_file);
+    body
+}
+
+/// Publishes a generated crate to `repo` with the given bearer token.
+pub async fn publish(
+    app: &TestApp,
+    repo: &str,
+    name: &str,
+    vers: &str,
+    deps_json: &str,
+    token: &str,
+) -> reqwest::Response {
+    let body = publish_body(name, vers, deps_json, &crate_bytes(name, vers));
+    raw_publish(app, repo, body, token).await
+}
+
+/// Sends an already-encoded publish body to `repo`.
+pub async fn raw_publish(
+    app: &TestApp,
+    repo: &str,
+    body: Vec<u8>,
+    token: &str,
+) -> reqwest::Response {
+    reqwest::Client::new()
+        .put(format!("{}/r/{repo}/api/v1/crates/new", app.base))
+        .bearer_auth(token)
+        .body(body)
+        .send()
+        .await
+        .expect("publish request")
+}
+
+/// Fetches the sparse index file of a crate. The path is derived from the
+/// lowercased name, as cargo does.
+pub async fn get_index(
+    app: &TestApp,
+    repo: &str,
+    name: &str,
+    token: Option<&str>,
+) -> (StatusCode, String) {
+    let path = index_path(&name.to_ascii_lowercase());
+    let mut request = reqwest::Client::new().get(format!("{}/r/{repo}/index/{path}", app.base));
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.expect("index request");
+    let status = response.status();
+    let text = response.text().await.expect("index body");
+    (status, text)
 }

@@ -4,6 +4,7 @@ pub mod audit;
 pub mod auth;
 pub mod blob;
 pub mod bootstrap;
+pub mod cargo_api;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -13,7 +14,7 @@ pub mod state;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     routing::{get, post},
 };
 use curator_core::{api::TokenInfo, scope::Scope};
@@ -25,8 +26,9 @@ use crate::{
     state::AppState,
 };
 
-/// Build the HTTP router. Later tasks add routes here.
+/// Build the HTTP router.
 pub fn build_router(state: AppState) -> Router {
+    let publish_limit = state.config.max_publish_bytes;
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
@@ -34,6 +36,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/logout", post(session::logout))
         .route("/api/v1/auth/me", get(session::me))
         .route("/api/v1/admin/tokens", get(admin_tokens_stub))
+        .nest(
+            "/r/{repo}",
+            cargo_api::router().layer(DefaultBodyLimit::max(publish_limit)),
+        )
         .with_state(state)
 }
 
