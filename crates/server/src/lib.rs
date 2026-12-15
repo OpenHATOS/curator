@@ -1,8 +1,12 @@
 //! Server library: HTTP routes, storage and repository logic for curator.
 
+pub mod audit;
+pub mod bootstrap;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod repos;
+pub mod settings;
 pub mod state;
 
 use axum::{Router, extract::State, routing::get};
@@ -40,6 +44,7 @@ async fn readyz(State(state): State<AppState>) -> Result<&'static str, AppError>
 /// listen address cannot be bound.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let pool = db::connect_and_migrate(&config.database_url).await?;
+    bootstrap::run(&pool, &config).await?;
     let listen_addr = config.listen_addr;
     let state = AppState::new(pool, config)?;
     let listener = tokio::net::TcpListener::bind(listen_addr).await?;

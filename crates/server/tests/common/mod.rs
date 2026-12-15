@@ -34,6 +34,9 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         admin_password: Some("test-pass".into()),
     };
     customize(&mut config);
+    curator_server::bootstrap::run(&pool, &config)
+        .await
+        .expect("bootstrap");
 
     let state = AppState::new(pool.clone(), config).expect("app state");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
