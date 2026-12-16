@@ -218,6 +218,87 @@ async fn yank_override_says_what_it_changed(pool: PgPool) {
     }
 }
 
+/// Publishes `demo` at each of `versions` to the local `private` repo.
+async fn publish_demo(harness: &Harness, versions: &[&str]) {
+    let token = harness.app.admin_token.clone();
+    for vers in versions {
+        let published = publish(&harness.app, "private", "demo", vers, "[]", &token).await;
+        assert!(published.status().is_success(), "publish {vers} failed");
+    }
+}
+
+/// The version numbers of `private/demo`, read through the JSON output.
+async fn demo_versions(harness: &Harness) -> Vec<String> {
+    let out = harness
+        .run(&["--json", "crate", "show", "private", "demo"])
+        .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let detail: serde_json::Value = serde_json::from_str(&out.stdout).expect("crate JSON");
+    detail["versions"]
+        .as_array()
+        .expect("versions array")
+        .iter()
+        .filter_map(|version| version["version"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn delete_version_with_yes_removes_that_version(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    publish_demo(&harness, &["0.1.0", "0.2.0"]).await;
+
+    let out = harness
+        .run(&[
+            "crate",
+            "delete-version",
+            "private",
+            "demo",
+            "0.1.0",
+            "--yes",
+        ])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stdout.contains("deleted demo 0.1.0 from private"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(demo_versions(&harness).await, ["0.2.0"]);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn destructive_crate_commands_refuse_without_yes(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    publish_demo(&harness, &["0.1.0", "0.2.0"]).await;
+
+    let delete = harness
+        .run(&["crate", "delete-version", "private", "demo", "0.1.0"])
+        .await;
+    assert_eq!(delete.code, 1, "{}", delete.stdout);
+    assert!(
+        delete
+            .stderr
+            .contains("error: refusing without --yes (stdin is not a terminal)"),
+        "{}",
+        delete.stderr
+    );
+
+    let release = harness
+        .run(&["crate", "release-name", "private", "demo"])
+        .await;
+    assert_eq!(release.code, 1, "{}", release.stdout);
+    assert!(
+        release
+            .stderr
+            .contains("error: refusing without --yes (stdin is not a terminal)"),
+        "{}",
+        release.stderr
+    );
+    // Neither command changed anything.
+    assert_eq!(demo_versions(&harness).await, ["0.1.0", "0.2.0"]);
+}
+
 #[sqlx::test(migrations = "../server/migrations")]
 async fn token_create_prints_token_once(pool: PgPool) {
     let harness = Harness::new(pool).await;
