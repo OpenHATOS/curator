@@ -94,13 +94,17 @@ pub async fn verify(pool: &PgPool, raw: &str) -> Result<Option<Principal>> {
         return Ok(None);
     };
 
-    sqlx::query(
+    // Best effort: a failed write must not reject an otherwise valid token.
+    let touched = sqlx::query(
         "UPDATE api_tokens SET last_used_at = now() \
          WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')",
     )
     .bind(id)
     .execute(pool)
-    .await?;
+    .await;
+    if let Err(err) = touched {
+        tracing::warn!(token_id = id, error = %err, "could not record token use");
+    }
 
     Ok(Some(Principal {
         actor: format!("token:{name}"),

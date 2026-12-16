@@ -345,3 +345,44 @@ async fn require_read_follows_setting(pool: PgPool) {
     settings::put(&pool, &saved).await.unwrap();
     assert!(auth::require_read(&state, &anonymous).await.is_ok());
 }
+
+#[sqlx::test]
+async fn bearer_scheme_is_case_insensitive(pool: PgPool) {
+    let app = common::spawn(pool.clone()).await;
+    let c = reqwest::Client::new();
+    for scheme in ["bearer", "BEARER", "Bearer"] {
+        let r = c
+            .get(format!("{}{ADMIN_TOKENS}", app.base))
+            .header(
+                header::AUTHORIZATION,
+                format!("{scheme} {}", app.admin_token),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "scheme {scheme}");
+    }
+}
+
+/// A failed `last_used_at` write is logged, and the request still succeeds.
+#[sqlx::test]
+async fn failed_last_used_write_does_not_reject(pool: PgPool) {
+    let app = common::spawn(pool.clone()).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_token_update() RETURNS trigger AS $$ \
+         BEGIN RAISE EXCEPTION 'token writes are blocked'; END $$ LANGUAGE plpgsql; \
+         CREATE TRIGGER fail_token_update BEFORE UPDATE ON api_tokens \
+         FOR EACH ROW EXECUTE FUNCTION fail_token_update();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let r = reqwest::Client::new()
+        .get(format!("{}{ME}", app.base))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}

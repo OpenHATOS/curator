@@ -37,8 +37,18 @@ impl FromRequestParts<AppState> for MaybePrincipal {
     }
 }
 
+/// The token in the `Authorization` header. The `Bearer` scheme is matched
+/// case-insensitively. A value with no scheme is taken as the raw token.
 fn authorization_token(parts: &Parts) -> Option<&str> {
-    let value = parts.headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let token = value.strip_prefix("Bearer ").unwrap_or(value).trim();
+    let value = parts
+        .headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .trim();
+    let token = match value.split_once(' ') {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => rest.trim(),
+        _ => value,
+    };
     (!token.is_empty()).then_some(token)
 }
