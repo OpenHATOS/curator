@@ -1,9 +1,38 @@
 import { describe, it, expect, vi } from 'vitest'
 import { registerEndpoint, mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { readBody } from 'h3'
 import RepoDetailPage from '~/pages/repos/[name]/index.vue'
+import type { Repo } from '~/types'
 
 const { navigateTo } = vi.hoisted(() => ({ navigateTo: vi.fn() }))
 mockNuxtImport('navigateTo', () => navigateTo)
+
+const created = '2026-01-01T00:00:00Z'
+const allRepos: Repo[] = [
+  { name: 'private', kind: 'local', members: [], created_at: created },
+  {
+    name: 'crates-io',
+    kind: 'remote',
+    members: [],
+    created_at: created,
+    remote: {
+      upstream_index_url: 'https://index.crates.io/',
+      metadata_ttl_secs: 600,
+      negative_ttl_secs: 300,
+      mirror_upstream_yanks: true,
+    },
+  },
+]
+
+function virtualRepo(name: string, members: string[]): Repo {
+  return {
+    name,
+    kind: 'virtual',
+    members,
+    created_at: created,
+    virtual: { default_publish_target: 'private' },
+  }
+}
 
 const stats = {
   repos: 3,
@@ -45,20 +74,56 @@ describe('repo detail page', () => {
 
   it('virtual_repo_lists_members_without_browse_link', async () => {
     registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
-    registerEndpoint('/api/v1/admin/repos/rust', () => ({
-      name: 'rust',
-      kind: 'virtual',
-      members: ['private', 'crates-io'],
-      created_at: '2026-01-01T00:00:00Z',
-      virtual: { default_publish_target: 'private' },
-    }))
+    registerEndpoint('/api/v1/admin/repos/rust', () => virtualRepo('rust', ['private', 'crates-io']))
+    registerEndpoint('/api/v1/admin/repos', () => allRepos)
 
     const wrapper = await mountSuspended(RepoDetailPage, { route: '/repos/rust' })
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Members, in order'))
-    const items = wrapper.findAll('ol li').map((item) => item.text())
-    expect(items).toEqual(['private', 'crates-io'])
+    const names = wrapper.findAll('li[data-member]').map((row) => row.attributes('data-member'))
+    expect(names).toEqual(['private', 'crates-io'])
     expect(wrapper.text()).not.toContain('Browse crates')
     expect(wrapper.text()).toContain('Delete repository')
+  })
+
+  it('publish_target_none_sends_null', async () => {
+    let patched: unknown
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/admin/repos/rust', () => virtualRepo('rust', ['private', 'crates-io']))
+    registerEndpoint('/api/v1/admin/repos', () => allRepos)
+    registerEndpoint('/api/v1/admin/repos/rust', {
+      method: 'PATCH',
+      handler: async (event) => {
+        patched = await readBody(event)
+        return { ...virtualRepo('rust', ['private', 'crates-io']), virtual: {} }
+      },
+    })
+
+    const wrapper = await mountSuspended(RepoDetailPage, { route: '/repos/rust' })
+    await vi.waitFor(() => expect(wrapper.find('select[name="default_publish_target"]').exists()).toBe(true))
+
+    await wrapper.get('select[name="default_publish_target"]').setValue('')
+
+    await vi.waitFor(() =>
+      expect(patched).toEqual({ virtual: { default_publish_target: null } }),
+    )
+  })
+
+  it('reloads_when_route_param_changes', async () => {
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/admin/repos', () => allRepos)
+    registerEndpoint('/api/v1/admin/repos/rust', () => virtualRepo('rust', ['private', 'crates-io']))
+    registerEndpoint('/api/v1/admin/repos/rust-alt', () => virtualRepo('rust-alt', ['crates-io']))
+
+    const router = useRouter()
+    const wrapper = await mountSuspended(RepoDetailPage, { route: '/repos/rust' })
+    await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('rust'))
+
+    await router.push('/repos/rust-alt')
+
+    await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('rust-alt'))
+    expect(wrapper.findAll('li[data-member]').map((row) => row.attributes('data-member'))).toEqual([
+      'crates-io',
+    ])
   })
 })

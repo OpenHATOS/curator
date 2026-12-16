@@ -12,28 +12,76 @@ const browseHref = computed(() => `/crates?repo=${encodeURIComponent(name.value)
 
 const repo = ref<Repo | null>(null)
 const upstream = ref<UpstreamHealth | null>(null)
+const allRepos = ref<Repo[]>([])
+const publishTarget = ref('')
+const savingTarget = ref(false)
 const saving = ref(false)
 const confirmingDelete = ref(false)
 const deleting = ref(false)
 const loading = ref(true)
 const failed = ref(false)
 
+// Bumped on every load, so a reply for a repo the user has left is ignored.
+let generation = 0
+
 async function load() {
+  const current = ++generation
+  loading.value = true
+  failed.value = false
   try {
-    repo.value = await api.get<Repo>(path.value)
-    if (repo.value.kind === 'remote') {
-      const stats = await api.get<Stats>('/api/v1/admin/stats')
-      upstream.value = stats.upstreams.find((entry) => entry.repo === name.value) ?? null
-    }
+    const fetched = await api.get<Repo>(`/api/v1/admin/repos/${encodeURIComponent(name.value)}`)
+    const stats =
+      fetched.kind === 'remote' ? await api.get<Stats>('/api/v1/admin/stats') : null
+    // Virtual repos need every repo to tell local members from remote ones.
+    const others =
+      fetched.kind === 'virtual' ? await api.get<Repo[]>('/api/v1/admin/repos') : []
+    if (current !== generation) return
+    repo.value = fetched
+    upstream.value = stats?.upstreams.find((entry) => entry.repo === fetched.name) ?? null
+    allRepos.value = others
   } catch (err) {
+    if (current !== generation) return
     failed.value = true
     toastError(err)
   } finally {
-    loading.value = false
+    if (current === generation) loading.value = false
   }
 }
 
-onMounted(load)
+// The same page instance is reused when only the :name param changes.
+watch(name, load, { immediate: true })
+
+const localMembers = computed(() =>
+  (repo.value?.members ?? []).filter(
+    (member) => allRepos.value.find((other) => other.name === member)?.kind === 'local',
+  ),
+)
+
+watch(
+  () => repo.value?.virtual?.default_publish_target ?? '',
+  (target) => {
+    publishTarget.value = target
+  },
+  { immediate: true },
+)
+
+async function setPublishTarget(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  savingTarget.value = true
+  try {
+    const body: UpdateRepo = { virtual: { default_publish_target: value || null } }
+    repo.value = await api.patch<Repo>(path.value, body)
+  } catch (err) {
+    publishTarget.value = repo.value?.virtual?.default_publish_target ?? ''
+    toastError(err)
+  } finally {
+    savingTarget.value = false
+  }
+}
+
+function onSaved(saved: Repo) {
+  repo.value = saved
+}
 
 async function save(payload: CreateRepo | UpdateRepo) {
   saving.value = true
@@ -111,20 +159,34 @@ async function remove() {
       Local repository. Crates published here are stored by curator.
     </p>
 
-    <section v-else aria-labelledby="members-heading" class="flex flex-col gap-3">
-      <h2 id="members-heading" class="font-semibold">Members, in order</h2>
-      <!-- Task 3: MemberOrder + ResolveExplainer -->
-      <ol v-if="repo.members.length > 0" class="list-decimal space-y-1 pl-6">
-        <li v-for="member in repo.members" :key="member">
-          <NuxtLink
-            :to="`/repos/${encodeURIComponent(member)}`"
-            class="hover:underline focus-visible:ring-2 focus-visible:ring-primary"
+    <section v-else aria-labelledby="members-heading" class="flex flex-col gap-8">
+      <div class="flex flex-col gap-3">
+        <h2 id="members-heading" class="font-semibold">Members, in order</h2>
+        <p class="text-sm text-muted">
+          A crate name is served by the first member, in this order, that owns it. If a member is
+          unavailable, resolution stops there.
+        </p>
+        <MemberOrder :repo="repo" :all-repos="allRepos" @saved="onSaved" />
+      </div>
+
+      <div class="flex flex-col gap-3">
+        <h2 class="font-semibold">Publish target</h2>
+        <label class="flex max-w-xs flex-col gap-1.5">
+          <span class="text-sm text-muted">Where crates published to this repo are stored</span>
+          <select
+            v-model="publishTarget"
+            name="default_publish_target"
+            class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+            :disabled="savingTarget"
+            @change="setPublishTarget"
           >
-            {{ member }}
-          </NuxtLink>
-        </li>
-      </ol>
-      <p v-else class="text-sm text-muted">No members yet.</p>
+            <option value="">None</option>
+            <option v-for="member in localMembers" :key="member" :value="member">{{ member }}</option>
+          </select>
+        </label>
+      </div>
+
+      <ResolveExplainer :virtual-repo="repo.name" />
     </section>
 
     <div v-if="repo.kind !== 'virtual'">
