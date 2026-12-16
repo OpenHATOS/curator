@@ -14,6 +14,8 @@ use curator_server::testing::{TestApp, publish, spawn};
 use sqlx::PgPool;
 use tempfile::TempDir;
 use url::Url;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
 
 struct Harness {
     app: TestApp,
@@ -161,6 +163,59 @@ async fn crate_versions_is_an_alias_for_show(pool: PgPool) {
 
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.contains("0.1.0"), "{}", out.stdout);
+}
+
+/// Serves one crate, `serde` 1.0.0, from the fake upstream.
+async fn mount_serde_index(app: &TestApp) {
+    let line = serde_json::json!({
+        "name": "serde",
+        "vers": "1.0.0",
+        "deps": [],
+        "cksum": "00",
+        "features": {},
+        "yanked": false,
+    });
+    Mock::given(method("GET"))
+        .and(path("/se/rd/serde"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!("{line}\n")))
+        .mount(&app.upstream)
+        .await;
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn yank_override_says_what_it_changed(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    mount_serde_index(&harness.app).await;
+    // Overrides apply to remote repos, and `crate show` fills the cache first.
+    let shown = harness.run(&["crate", "show", "crates-io", "serde"]).await;
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+
+    let cases = [
+        (
+            "true",
+            "set yank override on crates-io/serde@1.0.0 to yanked",
+        ),
+        (
+            "false",
+            "set yank override on crates-io/serde@1.0.0 to not yanked",
+        ),
+        ("clear", "cleared yank override on crates-io/serde@1.0.0"),
+    ];
+    for (set, expected) in cases {
+        let out = harness
+            .run(&[
+                "crate",
+                "yank-override",
+                "crates-io",
+                "serde",
+                "1.0.0",
+                "--set",
+                set,
+            ])
+            .await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(out.stdout.trim(), expected, "--set {set}");
+    }
 }
 
 #[sqlx::test(migrations = "../server/migrations")]

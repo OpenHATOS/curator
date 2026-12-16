@@ -34,3 +34,4 @@ predicates = "3.1.4"
 sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros", "chrono"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6.5"

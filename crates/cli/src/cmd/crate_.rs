@@ -95,7 +95,13 @@ pub async fn run(ctx: &Ctx, command: Command) -> Result<()> {
             ctx.client
                 .set_yank_override(&repo, &name, &vers, value)
                 .await?;
-            output::say(ctx.json, format!("set yank override on {name} {vers}"));
+            let version = format!("{repo}/{name}@{vers}");
+            let message = match value {
+                Some(true) => format!("set yank override on {version} to yanked"),
+                Some(false) => format!("set yank override on {version} to not yanked"),
+                None => format!("cleared yank override on {version}"),
+            };
+            output::say(ctx.json, message);
             Ok(())
         }
         Command::DeleteVersion {
