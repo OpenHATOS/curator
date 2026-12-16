@@ -105,11 +105,12 @@ pub async fn upsert_in(
     pair: &SealedPair,
     authority: Option<&str>,
 ) -> Result<i64> {
+    let new_version = bump_github_auth_version(&mut *conn, github_id).await?;
     let id = sqlx::query_scalar(
         "INSERT INTO users (github_id, login, role, role_checked_at, last_ok_check_at, \
              access_token_enc, access_token_expires_at, refresh_token_enc, \
              refresh_token_expires_at, last_login_at, auth_version, role_authority) \
-         VALUES ($1, $2, $3, now(), now(), $4, $5, $6, $7, now(), 1, $8) \
+         VALUES ($1, $2, $3, now(), now(), $4, $5, $6, $7, now(), $9, $8) \
          ON CONFLICT (github_id) DO UPDATE SET \
              login = EXCLUDED.login, \
              role = EXCLUDED.role, \
@@ -120,7 +121,7 @@ pub async fn upsert_in(
              refresh_token_enc = EXCLUDED.refresh_token_enc, \
              refresh_token_expires_at = EXCLUDED.refresh_token_expires_at, \
              last_login_at = now(), \
-             auth_version = users.auth_version + 1, \
+             auth_version = EXCLUDED.auth_version, \
              role_authority = EXCLUDED.role_authority \
          RETURNING id",
     )
@@ -132,6 +133,7 @@ pub async fn upsert_in(
     .bind(&pair.refresh_token_enc)
     .bind(pair.refresh_expires_at)
     .bind(authority)
+    .bind(new_version)
     .fetch_one(conn)
     .await?;
     Ok(id)
@@ -174,17 +176,69 @@ pub async fn get_locked(conn: &mut PgConnection, id: i64) -> Result<Option<UserR
     Ok(row)
 }
 
-/// The current `auth_version` for `github_id`, if a row already exists.
+/// The current decision version for `github_id` (0 if none has been recorded).
 ///
 /// # Errors
 ///
 /// Returns an error if the query fails.
-pub async fn auth_version_by_github_id(pool: &PgPool, github_id: i64) -> Result<Option<i64>> {
-    let version = sqlx::query_scalar("SELECT auth_version FROM users WHERE github_id = $1")
-        .bind(github_id)
-        .fetch_optional(pool)
-        .await?;
+pub async fn github_auth_version(pool: &PgPool, github_id: i64) -> Result<i64> {
+    let version = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT auth_version FROM github_auth_versions WHERE github_id = $1), 0)",
+    )
+    .bind(github_id)
+    .fetch_one(pool)
+    .await?;
     Ok(version)
+}
+
+/// [`github_auth_version`] inside the caller's transaction.
+///
+/// # Errors
+///
+/// Returns an error if the query fails.
+pub async fn github_auth_version_in(conn: &mut PgConnection, github_id: i64) -> Result<i64> {
+    let version = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT auth_version FROM github_auth_versions WHERE github_id = $1), 0)",
+    )
+    .bind(github_id)
+    .fetch_one(conn)
+    .await?;
+    Ok(version)
+}
+
+/// Increments the decision version for `github_id`, creating the tracking row
+/// if none exists yet, and returns the new version.
+///
+/// # Errors
+///
+/// Returns an error if the query fails.
+pub async fn bump_github_auth_version(conn: &mut PgConnection, github_id: i64) -> Result<i64> {
+    let version = sqlx::query_scalar(
+        "INSERT INTO github_auth_versions (github_id, auth_version) VALUES ($1, 1) \
+         ON CONFLICT (github_id) DO UPDATE SET auth_version = github_auth_versions.auth_version + 1 \
+         RETURNING auth_version",
+    )
+    .bind(github_id)
+    .fetch_one(conn)
+    .await?;
+    Ok(version)
+}
+
+async fn sync_github_auth_version(
+    conn: &mut PgConnection,
+    github_id: i64,
+    version: i64,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO github_auth_versions (github_id, auth_version) VALUES ($1, $2) \
+         ON CONFLICT (github_id) DO UPDATE SET \
+             auth_version = GREATEST(github_auth_versions.auth_version + 1, EXCLUDED.auth_version)",
+    )
+    .bind(github_id)
+    .bind(version)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// The user with this `github_id`, locked for the rest of the transaction.
@@ -214,16 +268,17 @@ pub async fn get_locked_by_github_id(
 ///
 /// Returns an error if the update fails.
 pub async fn set_role(conn: &mut PgConnection, id: i64, role: Role, authority: &str) -> Result<()> {
-    sqlx::query(
+    let (github_id, version): (i64, i64) = sqlx::query_as(
         "UPDATE users SET role = $2, role_checked_at = now(), last_ok_check_at = now(), \
              auth_version = auth_version + 1, role_authority = $3 \
-         WHERE id = $1",
+         WHERE id = $1 RETURNING github_id, auth_version",
     )
     .bind(id)
     .bind(role.as_str())
     .bind(authority)
-    .execute(conn)
+    .fetch_one(&mut *conn)
     .await?;
+    sync_github_auth_version(conn, github_id, version).await?;
     Ok(())
 }
 
@@ -234,12 +289,14 @@ pub async fn set_role(conn: &mut PgConnection, id: i64, role: Role, authority: &
 ///
 /// Returns an error if any statement fails.
 pub async fn bump_auth_version_and_clear_sessions(conn: &mut PgConnection, id: i64) -> Result<()> {
-    sqlx::query(
-        "UPDATE users SET role_checked_at = now(), auth_version = auth_version + 1 WHERE id = $1",
+    let (github_id, version): (i64, i64) = sqlx::query_as(
+        "UPDATE users SET role_checked_at = now(), auth_version = auth_version + 1 \
+         WHERE id = $1 RETURNING github_id, auth_version",
     )
     .bind(id)
-    .execute(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
+    sync_github_auth_version(&mut *conn, github_id, version).await?;
     sqlx::query("DELETE FROM sessions WHERE user_id = $1")
         .bind(id)
         .execute(&mut *conn)
@@ -311,13 +368,14 @@ pub async fn lose_access_in(
     audit_action: &str,
     reason: &str,
 ) -> Result<()> {
-    let login: String = sqlx::query_scalar(
+    let (login, github_id, version): (String, i64, i64) = sqlx::query_as(
         "UPDATE users SET role = 'none', role_checked_at = now(), auth_version = auth_version + 1 \
-         WHERE id = $1 RETURNING login",
+         WHERE id = $1 RETURNING login, github_id, auth_version",
     )
     .bind(id)
     .fetch_one(&mut *conn)
     .await?;
+    sync_github_auth_version(&mut *conn, github_id, version).await?;
     sqlx::query("DELETE FROM sessions WHERE user_id = $1")
         .bind(id)
         .execute(&mut *conn)

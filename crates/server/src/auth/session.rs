@@ -15,7 +15,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use curator_core::api::{Login, Me};
 use rand::Rng;
 use serde_json::json;
-use sqlx::{FromRow, PgPool};
+use sqlx::{Executor, FromRow, PgConnection, PgPool, Postgres};
 
 use super::{Principal, PrincipalKind, ReadPrincipal, Role, sha256_hex};
 use crate::{audit, error::AppError, settings, state::AppState};
@@ -100,13 +100,26 @@ pub async fn create_for_user(pool: &PgPool, user_id: i64) -> anyhow::Result<Stri
     insert_session(pool, None, Some(user_id)).await
 }
 
+/// [`create_for_user`] inside the caller's transaction so session issuance is
+/// atomic with the versioned role decision.
+///
+/// # Errors
+///
+/// Returns an error if the insert fails.
+pub async fn create_for_user_in(conn: &mut PgConnection, user_id: i64) -> anyhow::Result<String> {
+    insert_session(conn, None, Some(user_id)).await
+}
+
 /// Stores a new session for an admin or a user and returns the cookie value.
 /// The database keeps only its hash.
-async fn insert_session(
-    pool: &PgPool,
+async fn insert_session<'e, E>(
+    executor: E,
     admin_id: Option<i64>,
     user_id: Option<i64>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<String>
+where
+    E: Executor<'e, Database = Postgres>,
+{
     let cookie = new_cookie_value();
     let expires_at = Utc::now() + ChronoDuration::seconds(SESSION_LIFETIME_SECS);
     sqlx::query("INSERT INTO sessions (id, admin_id, user_id, expires_at) VALUES ($1, $2, $3, $4)")
@@ -114,7 +127,7 @@ async fn insert_session(
         .bind(admin_id)
         .bind(user_id)
         .bind(expires_at)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(cookie)
 }

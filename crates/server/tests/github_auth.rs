@@ -1,6 +1,6 @@
 mod common;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 
 use curator_core::{
     api::{AuthMethods, Login, Me},
@@ -17,12 +17,13 @@ use url::Url;
 use wiremock::MockServer;
 use wiremock::{
     Mock, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{method, path, path_regex},
 };
 
 use common::{
-    TestApp, finish_sign_in, github_login, insert_github_user, mock_github_user, publish, spawn,
-    spawn_with, spawn_with_github, start_sign_in, test_github_config,
+    TestApp, finish_sign_in, github_login, insert_github_user, mock_github_set_role,
+    mock_github_user, publish, spawn, spawn_with, spawn_with_github, start_sign_in,
+    test_github_config,
 };
 
 const ME: &str = "/api/v1/auth/me";
@@ -1165,4 +1166,163 @@ async fn member_reads_remote_repo_and_stats_without_upstream_userinfo(pool: PgPo
             "{auth} stats leaked username: {stats_text}"
         );
     }
+}
+
+#[sqlx::test]
+async fn delayed_callback_with_no_existing_user_does_not_beat_newer_denial(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 42, "admin").await;
+
+    let (attempt_a, state_a) = start_sign_in(&app, "/").await;
+    let (attempt_b, state_b) = start_sign_in(&app, "/").await;
+
+    // First membership call (from callback A) takes 800ms and returns admin.
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"state": "active", "role": "admin"}))
+                .set_delay(Duration::from_millis(800)),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(github)
+        .await;
+
+    let base = app.base.clone();
+    let callback_a = tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client");
+        let callback = Url::parse_with_params(
+            &format!("{base}/api/v1/auth/github/callback"),
+            &[("code", "x"), ("state", state_a.as_str())],
+        )
+        .expect("callback URL");
+        client
+            .get(callback)
+            .header(header::COOKIE, format!("curator_login={attempt_a}"))
+            .send()
+            .await
+            .expect("callback A")
+    });
+
+    // Wait until callback A has called the membership endpoint (with no user row yet).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let requests = github.received_requests().await.expect("received requests");
+        let membership_seen = requests
+            .iter()
+            .any(|req| req.url.path() == "/user/memberships/orgs/acme");
+        if membership_seen {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for callback A membership call"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // While callback A is still waiting, octo is removed from the org and callback B is denied.
+    mock_github_set_role(github, "acme", "none").await;
+    let response_b = finish_sign_in(&app, &attempt_b, &state_b).await;
+    assert_eq!(response_b.status(), StatusCode::FORBIDDEN);
+
+    let response_a = callback_a.await.expect("callback A join");
+    assert_eq!(
+        response_a.status(),
+        StatusCode::FORBIDDEN,
+        "older in-flight callback must not win after a newer denial with no user row"
+    );
+    let user_count: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE github_id = 42")
+        .fetch_one(&pool)
+        .await
+        .expect("user count");
+    assert_eq!(
+        user_count, 0,
+        "denied account must not have a user row created by stale callback"
+    );
+    let session_count: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&pool)
+        .await
+        .expect("session count");
+    assert_eq!(session_count, 0, "no session may exist after denial");
+}
+
+#[sqlx::test]
+async fn callback_session_and_login_audit_are_committed_with_decision(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 43, "admin").await;
+
+    let (attempt_a, state_a) = start_sign_in(&app, "/").await;
+    let (attempt_b, state_b) = start_sign_in(&app, "/").await;
+
+    let callback_a = tokio::spawn({
+        let base = app.base.clone();
+        async move {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("client");
+            let url = Url::parse_with_params(
+                &format!("{base}/api/v1/auth/github/callback"),
+                &[("code", "x"), ("state", state_a.as_str())],
+            )
+            .expect("url");
+            client
+                .get(url)
+                .header(header::COOKIE, format!("curator_login={attempt_a}"))
+                .send()
+                .await
+                .expect("callback A")
+        }
+    });
+
+    // Wait for A's login to finish or start overlapping denial B immediately.
+    let resp_a = callback_a.await.expect("join A");
+    assert_eq!(resp_a.status(), StatusCode::OK);
+    let session_a = resp_a
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|c| c.strip_prefix("curator_session="))
+        .and_then(|rest| rest.split(';').next())
+        .expect("session cookie")
+        .to_owned();
+
+    // Verify both session and auth.login audit row exist immediately after callback returns.
+    let sessions_after_a: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&pool)
+        .await
+        .expect("sessions");
+    assert_eq!(sessions_after_a, 1);
+    let login_audit_id: i64 =
+        sqlx::query_scalar("SELECT id FROM audit_log WHERE action = 'auth.login' ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("auth.login audit");
+
+    // Denial B runs immediately after; A's session must be gone and ordered before denial.
+    mock_github_set_role(github, "acme", "none").await;
+    let resp_b = finish_sign_in(&app, &attempt_b, &state_b).await;
+    assert_eq!(resp_b.status(), StatusCode::FORBIDDEN);
+    let (me_status, _) = get_as(&app, &session_a, ME).await;
+    assert_eq!(me_status, StatusCode::UNAUTHORIZED);
+    let sessions_after_b: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&pool)
+        .await
+        .expect("sessions");
+    assert_eq!(sessions_after_b, 0);
+    let lost_audit_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM audit_log WHERE action = 'auth.role_lost' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("auth.role_lost audit");
+    assert!(lost_audit_id > login_audit_id);
 }

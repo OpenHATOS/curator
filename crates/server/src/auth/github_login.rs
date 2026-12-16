@@ -229,7 +229,7 @@ async fn complete_sign_in(
     }
 
     for _ in 0..3 {
-        let pre_version = users::auth_version_by_github_id(&state.pool, user.id)
+        let pre_version = users::github_auth_version(&state.pool, user.id)
             .await
             .map_err(AppError::Internal)?;
         let outcome = match github.membership(&tokens.access_token).await {
@@ -249,10 +249,17 @@ async fn complete_sign_in(
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
+        let current_version = users::github_auth_version_in(&mut tx, user.id)
+            .await
+            .map_err(AppError::Internal)?;
         let existing = users::get_locked_by_github_id(&mut tx, user.id)
             .await
             .map_err(AppError::Internal)?;
-        if existing.as_ref().map(|row| row.auth_version) != pre_version {
+        if current_version != pre_version
+            || existing
+                .as_ref()
+                .is_some_and(|row| row.auth_version != current_version)
+        {
             continue;
         }
 
@@ -269,6 +276,10 @@ async fn complete_sign_in(
                             .await
                             .map_err(AppError::Internal)?;
                     }
+                } else {
+                    users::bump_github_auth_version(&mut tx, user.id)
+                        .await
+                        .map_err(AppError::Internal)?;
                 }
                 deny_in(&mut tx, &user.login, sso).await?;
                 tx.commit().await.map_err(internal)?;
@@ -291,8 +302,20 @@ async fn complete_sign_in(
                 )
                 .await
                 .map_err(AppError::Internal)?;
+                let session_cookie = session::create_for_user_in(&mut tx, user_id)
+                    .await
+                    .map_err(AppError::Internal)?;
+                audit::record(
+                    &mut *tx,
+                    &format!("github:{}", user.login),
+                    "auth.login",
+                    &user.login,
+                    json!({ "role": role.as_str() }),
+                )
+                .await
+                .map_err(AppError::Internal)?;
                 tx.commit().await.map_err(internal)?;
-                return sign_in(state, headers, user_id, user, role, next).await;
+                return signed_in_response(state, headers, &session_cookie, next).await;
             }
         }
     }
@@ -316,34 +339,18 @@ async fn deny_in(conn: &mut sqlx::PgConnection, login: &str, sso: bool) -> Resul
     .map_err(AppError::Internal)
 }
 
-/// Starts a session and audits the login after the user row has been stored.
-/// The response is the page that sets the session cookie and clears the
-/// attempt cookie.
-async fn sign_in(
+/// Builds the HTML callback response that sets the session cookie and clears
+/// the attempt cookie.
+async fn signed_in_response(
     state: &AppState,
     headers: &HeaderMap,
-    user_id: i64,
-    user: &GithubUser,
-    role: Role,
+    session_cookie: &str,
     next: &str,
 ) -> Result<Response, AppError> {
-    let session_cookie = session::create_for_user(&state.pool, user_id)
-        .await
-        .map_err(AppError::Internal)?;
-    audit::record(
-        &state.pool,
-        &format!("github:{}", user.login),
-        "auth.login",
-        &user.login,
-        json!({ "role": role.as_str() }),
-    )
-    .await
-    .map_err(AppError::Internal)?;
-
     let secure = session::cookies_secure(state, headers).await?;
     let mut response = html(StatusCode::OK, &signed_in_document(&safe_next(Some(next))));
     let set_cookies = response.headers_mut();
-    set_cookies.append(header::SET_COOKIE, session_header(&session_cookie, secure));
+    set_cookies.append(header::SET_COOKIE, session_header(session_cookie, secure));
     set_cookies.append(header::SET_COOKIE, login_cookie("", secure, 0));
     Ok(response)
 }
