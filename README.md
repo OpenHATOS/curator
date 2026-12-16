@@ -71,3 +71,27 @@ cargo search --registry curator my-crate
 
 Dependencies stay plain, for example `my-crate = "1"`. They resolve through the
 replacement to curator, so private and crates.io crates both work.
+
+## Public URL behind a TLS reverse proxy
+
+When Curator runs behind a TLS reverse proxy, set `public_url` to the address
+clients use, for example `https://registry.example.com/`. Set it in the config
+file, or in the admin settings. It controls three things:
+
+- the `dl` and `api` URLs in `config.json`, which cargo follows for downloads
+  and the API;
+- the login URL in the `WWW-Authenticate` challenge that cargo shows;
+- the session cookie's `Secure` flag, which is set when the base URL starts
+  with `https://`.
+
+Without `public_url`, the base URL is built from the request's `Host` header
+over `http://`. Cargo then gets plain HTTP URLs, and the session cookie is not
+marked `Secure`, even when clients reach the server over HTTPS.
+
+## Upstream outages
+
+While the upstream is unreachable, Curator answers from its cache. A crate
+whose last known upstream answer was "not found" is answered as not found for
+as long as the outage lasts. The cached 404 is served instead of an error,
+and it stays in effect until the upstream answers again. A crate that was never
+cached gets a 503 instead.
