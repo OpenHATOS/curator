@@ -206,6 +206,72 @@ async fn write_tools_available_with_flag(pool: PgPool) {
     );
 }
 
+#[sqlx::test(migrations = "../server/migrations")]
+async fn set_virtual_members_warns_when_remote_outranks_local(pool: PgPool) {
+    let app = spawn(pool).await;
+    let mcp = connect(client(&app), true).await;
+
+    let result = call(
+        &mcp,
+        "set_virtual_members",
+        json!({"virtual_repo": "rust", "members": ["crates-io", "private"]}),
+    )
+    .await;
+
+    assert_ne!(result.is_error, Some(true), "{}", first_text(&result));
+    assert_eq!(
+        result.content.len(),
+        2,
+        "repo block, then one warning block"
+    );
+    let warning = result.content[1]
+        .as_text()
+        .expect("warning is text")
+        .text
+        .clone();
+    assert_eq!(
+        warning,
+        "warning: remote \"crates-io\" ranks above local \"private\""
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn set_virtual_members_has_no_warning_for_a_safe_order(pool: PgPool) {
+    let app = spawn(pool).await;
+    let mcp = connect(client(&app), true).await;
+
+    let result = call(
+        &mcp,
+        "set_virtual_members",
+        json!({"virtual_repo": "rust", "members": ["private", "crates-io"]}),
+    )
+    .await;
+
+    assert_ne!(result.is_error, Some(true), "{}", first_text(&result));
+    assert_eq!(
+        result.content.len(),
+        1,
+        "no warning block for a local-first order"
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn set_virtual_members_description_explains_the_remote_risk(pool: PgPool) {
+    let app = spawn(pool).await;
+    let mcp = connect(client(&app), true).await;
+
+    let tools = mcp.list_all_tools().await.expect("tools/list");
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name == "set_virtual_members")
+        .expect("write tool registered");
+    let description = tool.description.as_deref().unwrap_or_default();
+    assert!(
+        description.contains("remote") && description.contains("publishes"),
+        "{description}"
+    );
+}
+
 async fn mount_serde_index(app: &TestApp) {
     let line = json!({
         "name": "serde",

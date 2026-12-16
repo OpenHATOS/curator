@@ -21,6 +21,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "io-std"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+curator-core = { version = "0.1.0", path = "../core" }
 
 [dev-dependencies]
 curator-server = { path = "../server", features = ["testing"] }

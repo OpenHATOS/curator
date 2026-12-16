@@ -5,7 +5,10 @@
 //! or yank state, and are registered only when the server starts with
 //! `--allow-writes`; without it they are unknown tools.
 
-use curator_client::{Client, ClientError};
+use std::collections::HashMap;
+
+use curator_client::{Client, ClientError, precedence_warnings};
+use curator_core::api::{Repo, RepoKind};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -189,17 +192,25 @@ impl CuratorMcp {
 #[tool_router(router = write_tool_router)]
 impl CuratorMcp {
     #[tool(
-        description = "Replace the ordered member list of a virtual repository. Changing the order changes which repository supplies each crate name. Returns the updated repository."
+        description = "Replace the ordered member list of a virtual repository. Changing the order changes which repository supplies each crate name. A remote member ranked above a local member lets the remote own crate names the local publishes, so the result carries a warning block for each such pair. Returns the updated repository."
     )]
     async fn set_virtual_members(
         &self,
         Parameters(args): Parameters<SetVirtualMembersArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        Ok(json_result(
-            self.client
-                .set_members(&args.virtual_repo, &args.members)
-                .await,
-        ))
+        let outcome = self
+            .client
+            .set_members(&args.virtual_repo, &args.members)
+            .await;
+        let Ok(repo) = &outcome else {
+            return Ok(json_result(outcome));
+        };
+        let mut result = json_result(Ok(repo));
+        let warnings = self.order_warnings(repo).await;
+        if !warnings.is_empty() {
+            result.content.push(ContentBlock::text(warnings.join("\n")));
+        }
+        Ok(result)
     }
 
     #[tool(
@@ -222,6 +233,27 @@ impl CuratorMcp {
                 })
             });
         Ok(json_result(outcome))
+    }
+}
+
+impl CuratorMcp {
+    /// Warnings for a virtual repo's member order, looked up against every
+    /// repo's kind. The order is already saved when this runs, so a failed
+    /// lookup means no warnings rather than a failed call.
+    async fn order_warnings(&self, repo: &Repo) -> Vec<String> {
+        let Ok(repos) = self.client.list_repos().await else {
+            return Vec::new();
+        };
+        let kinds: HashMap<&str, RepoKind> = repos
+            .iter()
+            .map(|found| (found.name.as_str(), found.kind))
+            .collect();
+        let members: Vec<(String, Option<RepoKind>)> = repo
+            .members
+            .iter()
+            .map(|member| (member.clone(), kinds.get(member.as_str()).copied()))
+            .collect();
+        precedence_warnings(&members)
     }
 }
 

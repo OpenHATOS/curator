@@ -3,6 +3,7 @@
 
 pub mod config;
 mod error;
+mod precedence;
 
 use std::{fmt, time::Duration};
 
@@ -16,6 +17,7 @@ use url::Url;
 
 pub use error::ClientError;
 use error::api_detail;
+pub use precedence::precedence_warnings;
 
 /// Name of the session cookie the server sets at login.
 const SESSION_COOKIE: &str = "curator_session";
