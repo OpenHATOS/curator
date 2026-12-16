@@ -6,12 +6,15 @@ const toastError = useToastError()
 
 const repos = ref<Repo[]>([])
 const loading = ref(true)
+const failed = ref(false)
 
 async function load() {
   loading.value = true
+  failed.value = false
   try {
     repos.value = await api.get<Repo[]>('/api/v1/admin/repos')
   } catch (err) {
+    failed.value = true
     toastError(err)
   } finally {
     loading.value = false
@@ -37,6 +40,7 @@ function summary(repo: Repo): string {
     </div>
 
     <p v-if="loading && repos.length === 0" class="text-muted">Loading…</p>
+    <p v-else-if="failed && repos.length === 0" class="text-error">The repositories could not be loaded.</p>
     <p v-else-if="!loading && repos.length === 0" class="text-muted">No repositories yet.</p>
 
     <div v-else class="overflow-x-auto">

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { registerEndpoint, mountSuspended } from '@nuxt/test-utils/runtime'
-import { getQuery } from 'h3'
+import { getQuery, setResponseStatus } from 'h3'
 import CrateBrowser from '~/pages/crates/index.vue'
 import type { Repo } from '~/types'
 
@@ -61,5 +61,19 @@ describe('crate browser', () => {
 
     await vi.waitFor(() => expect(queries.at(-1)).toMatchObject({ q: 'ser' }))
     await vi.waitFor(() => expect(useRouter().currentRoute.value.query).toMatchObject({ q: 'ser' }))
+  })
+
+  it('shows_an_error_line_when_the_load_fails', async () => {
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/admin/repos', () => repos)
+    registerEndpoint('/api/v1/admin/crates', (event) => {
+      setResponseStatus(event, 500)
+      return { errors: [{ detail: 'database unavailable' }] }
+    })
+
+    const wrapper = await mountSuspended(CrateBrowser, { route: '/crates' })
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('The crates could not be loaded.'))
+    expect(wrapper.text()).not.toContain('No crates match.')
   })
 })

@@ -24,6 +24,7 @@ const repos = ref<Repo[]>([])
 const items = ref<PageCrateSummary['items']>([])
 const total = ref(0)
 const loading = ref(true)
+const failed = ref(false)
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PER_PAGE)))
 
@@ -44,6 +45,7 @@ let generation = 0
 async function load() {
   const current = ++generation
   loading.value = true
+  failed.value = false
   try {
     const params = new URLSearchParams({ page: String(page.value), per_page: String(PER_PAGE) })
     if (q.value) params.set('q', q.value)
@@ -53,7 +55,10 @@ async function load() {
     items.value = result.items
     total.value = result.total
   } catch (err) {
-    if (current === generation) toastError(err)
+    if (current === generation) {
+      failed.value = true
+      toastError(err)
+    }
   } finally {
     if (current === generation) loading.value = false
   }
@@ -125,6 +130,7 @@ function crateHref(crate: PageCrateSummary['items'][number]): string {
     </form>
 
     <p v-if="loading && items.length === 0" class="text-muted">Loading…</p>
+    <p v-else-if="failed && items.length === 0" class="text-error">The crates could not be loaded.</p>
     <p v-else-if="!loading && items.length === 0" class="text-muted">No crates match.</p>
 
     <div v-else class="overflow-x-auto">
