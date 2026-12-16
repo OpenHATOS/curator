@@ -494,3 +494,56 @@ pub async fn login(base: Url, username: &str, password: &str) -> Result<String, 
         })
         .ok_or_else(|| ClientError::Decode("login response has no session cookie".into()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// A server that accepts connections and never answers. The client must
+    /// give up after its request timeout and report `Unreachable`. The
+    /// client is built with a short timeout and no proxy, so the outcome
+    /// depends on nothing outside this test.
+    #[tokio::test]
+    async fn stalled_server_is_unreachable_after_the_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local address");
+        let accepting = tokio::spawn(async move {
+            // Keep every socket open and silent; dropping one would end the request early.
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let timeout = Duration::from_millis(500);
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(timeout)
+            .timeout(timeout)
+            .build()
+            .expect("client");
+        let client = Client {
+            http,
+            base: Url::parse(&format!("http://{addr}/")).expect("base URL"),
+            token: None,
+            cookie: None,
+        };
+
+        let started = Instant::now();
+        let result = client.list_repos().await;
+        let elapsed = started.elapsed();
+        accepting.abort();
+
+        assert!(
+            matches!(result, Err(ClientError::Unreachable { .. })),
+            "{result:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "gave up after {elapsed:?}, expected about {timeout:?}"
+        );
+    }
+}

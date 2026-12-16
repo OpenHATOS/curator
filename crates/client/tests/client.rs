@@ -148,9 +148,11 @@ async fn unreachable() {
     );
 }
 
-/// 10.255.255.1 is a blackhole here: connects hang rather than fail. The
-/// client must give up on its own (connect timeout 5 s) and report
-/// `Unreachable`, well before the outer 20 s limit.
+/// Needs a real blackholed address (10.255.255.1 here: connects hang). Not run
+/// by default: a proxy, a LAN host on that address or other routing changes
+/// the result. The deterministic version is `stalled_server_is_unreachable`
+/// in `src/lib.rs`.
+#[ignore = "needs a blackholed 10.255.255.1"]
 #[tokio::test]
 async fn blackholed_host_is_unreachable_within_timeout() {
     let client = Client::new(
