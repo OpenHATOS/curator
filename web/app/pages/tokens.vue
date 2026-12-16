@@ -1,0 +1,266 @@
+<script setup lang="ts">
+import type { CreateToken, CreatedToken, Scope, TokenInfo } from '~/types'
+
+const route = useRoute()
+const api = useApi()
+const toastError = useToastError()
+const toast = useToast()
+
+const SCOPES: Scope[] = ['read', 'publish', 'admin']
+
+const tokens = ref<TokenInfo[]>([])
+const loading = ref(true)
+const failed = ref(false)
+
+async function load() {
+  loading.value = true
+  failed.value = false
+  try {
+    tokens.value = await api.get<TokenInfo[]>('/api/v1/admin/tokens')
+  } catch (err) {
+    failed.value = true
+    toastError(err)
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
+
+// Create modal. The secret lives only in `created`, which is cleared when the modal closes.
+const creating = ref(false)
+const created = ref<CreatedToken | null>(null)
+const name = ref('')
+const scopes = ref<Scope[]>(['read'])
+const expiresOn = ref('')
+const nameError = ref('')
+const scopeError = ref('')
+const expiryError = ref('')
+const pending = ref(false)
+
+const createTitle = computed(() => (created.value ? 'Token created' : 'Create token'))
+
+function openCreate() {
+  name.value = ''
+  scopes.value = ['read']
+  expiresOn.value = ''
+  nameError.value = ''
+  scopeError.value = ''
+  expiryError.value = ''
+  created.value = null
+  creating.value = true
+}
+
+function closeCreate() {
+  creating.value = false
+  created.value = null
+}
+
+// `/tokens?create=read` (linked from the Setup page) opens the modal with read preset.
+watch(
+  () => route.query.create,
+  (value) => {
+    if (value === 'read') openCreate()
+  },
+  { immediate: true },
+)
+
+function todayUtc(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+// The date input gives a calendar day. The token stops at the end of that day in UTC.
+function endOfDayUtc(day: string): string {
+  return `${day}T23:59:59Z`
+}
+
+async function create() {
+  const trimmed = name.value.trim()
+  nameError.value = trimmed === '' ? 'Enter a name for the token.' : ''
+  scopeError.value = scopes.value.length === 0 ? 'Choose at least one scope.' : ''
+  expiryError.value =
+    expiresOn.value !== '' && expiresOn.value < todayUtc() ? 'Choose today or a later date.' : ''
+  if (nameError.value || scopeError.value || expiryError.value) return
+
+  const body: CreateToken = {
+    name: trimmed,
+    scopes: SCOPES.filter((scope) => scopes.value.includes(scope)),
+  }
+  if (expiresOn.value !== '') body.expires_at = endOfDayUtc(expiresOn.value)
+
+  pending.value = true
+  try {
+    created.value = await api.post<CreatedToken>('/api/v1/admin/tokens', body)
+    await load()
+  } catch (err) {
+    toastError(err)
+  } finally {
+    pending.value = false
+  }
+}
+
+async function copyToken() {
+  if (!created.value) return
+  try {
+    await navigator.clipboard.writeText(created.value.token)
+    toast.add({ title: 'Token copied', color: 'success' })
+  } catch {
+    toast.add({ title: 'Could not copy the token', color: 'error' })
+  }
+}
+
+// Revoke asks the user to type the token name first.
+const revokeOpen = ref(false)
+const revokeTarget = ref<TokenInfo | null>(null)
+const revoking = ref(false)
+const revokeName = computed(() => revokeTarget.value?.name ?? '')
+
+function askRevoke(token: TokenInfo) {
+  revokeTarget.value = token
+  revokeOpen.value = true
+}
+
+async function revoke() {
+  const target = revokeTarget.value
+  if (!target) return
+  revoking.value = true
+  try {
+    await api.del(`/api/v1/admin/tokens/${target.id}`)
+    toast.add({ title: 'Token revoked', color: 'success' })
+    revokeOpen.value = false
+    await load()
+  } catch (err) {
+    toastError(err)
+    revokeOpen.value = false
+  } finally {
+    revoking.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="flex flex-col gap-6">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+      <h1 class="text-2xl font-semibold">Tokens</h1>
+      <UButton label="New token" icon="i-lucide-plus" @click="openCreate" />
+    </div>
+
+    <p v-if="loading && tokens.length === 0" class="text-muted">Loading…</p>
+    <p v-else-if="failed && tokens.length === 0" class="text-error">The tokens could not be loaded.</p>
+    <p v-else-if="tokens.length === 0" class="text-muted">No tokens yet.</p>
+
+    <div v-else class="overflow-x-auto">
+      <table class="w-full text-left text-sm">
+        <caption class="sr-only">Active API tokens</caption>
+        <thead class="text-muted">
+          <tr>
+            <th scope="col" class="py-2 pr-4 font-medium">Name</th>
+            <th scope="col" class="py-2 pr-4 font-medium">Scopes</th>
+            <th scope="col" class="py-2 pr-4 font-medium">Created</th>
+            <th scope="col" class="py-2 pr-4 font-medium">Last used</th>
+            <th scope="col" class="py-2 pr-4 font-medium">Expires</th>
+            <th scope="col" class="py-2 font-medium"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="token in tokens" :key="token.id" class="border-t border-default">
+            <td class="py-3 pr-4 font-medium break-all">{{ token.name }}</td>
+            <td class="py-3 pr-4">
+              <div class="flex flex-wrap gap-1">
+                <UBadge v-for="scope in token.scopes" :key="scope" :label="scope" variant="subtle" />
+              </div>
+            </td>
+            <td class="py-3 pr-4 whitespace-nowrap"><RelativeTime :at="token.created_at" /></td>
+            <td class="py-3 pr-4 whitespace-nowrap">
+              <RelativeTime v-if="token.last_used_at" :at="token.last_used_at" />
+              <span v-else class="text-muted">Never</span>
+            </td>
+            <td class="py-3 pr-4 whitespace-nowrap">
+              <RelativeTime v-if="token.expires_at" :at="token.expires_at" />
+              <span v-else class="text-muted">Never</span>
+            </td>
+            <td class="py-3 text-right">
+              <UButton
+                label="Revoke"
+                color="error"
+                variant="outline"
+                size="sm"
+                :aria-label="`Revoke ${token.name}`"
+                @click="askRevoke(token)"
+              />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <UModal
+      :open="creating"
+      :title="createTitle"
+      @update:open="(value: boolean) => { if (!value) closeCreate() }"
+    >
+      <template #body>
+        <div v-if="created" class="flex flex-col gap-4">
+          <p class="text-sm">Copy the token and store it where your tools can read it.</p>
+          <div class="flex items-center gap-2">
+            <code class="min-w-0 flex-1 break-all rounded-md border border-default bg-elevated px-3 py-2 font-mono text-sm">{{ created.token }}</code>
+            <UButton label="Copy" icon="i-lucide-copy" variant="outline" color="neutral" @click="copyToken" />
+          </div>
+          <p class="text-sm font-medium">This token won't be shown again.</p>
+        </div>
+
+        <form v-else id="create-token" class="flex flex-col gap-5" novalidate @submit.prevent="create">
+          <UFormField label="Name" name="name" :error="nameError || undefined" required>
+            <UInput v-model="name" name="name" class="w-full" autocomplete="off" />
+          </UFormField>
+
+          <label class="flex flex-col gap-1.5">
+            <span class="text-sm font-medium">Scopes</span>
+            <select
+              v-model="scopes"
+              name="scopes"
+              multiple
+              size="3"
+              class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <option v-for="scope in SCOPES" :key="scope" :value="scope">{{ scope }}</option>
+            </select>
+            <span class="text-sm text-muted">Hold Ctrl or Cmd to choose more than one.</span>
+            <span v-if="scopeError" class="text-sm text-error">{{ scopeError }}</span>
+          </label>
+
+          <UFormField
+            label="Expires on"
+            name="expires"
+            hint="Optional. The token stops working at the end of this day, UTC."
+            :error="expiryError || undefined"
+          >
+            <UInput v-model="expiresOn" name="expires" type="date" class="w-full" />
+          </UFormField>
+        </form>
+      </template>
+
+      <template #footer>
+        <div class="flex w-full justify-end gap-2">
+          <template v-if="created">
+            <UButton label="Done" @click="closeCreate" />
+          </template>
+          <template v-else>
+            <UButton label="Cancel" variant="ghost" color="neutral" @click="closeCreate" />
+            <UButton label="Create token" :loading="pending" @click="create" />
+          </template>
+        </div>
+      </template>
+    </UModal>
+
+    <ConfirmTyped
+      v-model:open="revokeOpen"
+      title="Revoke token?"
+      :message="`Revoke ${revokeName}. Anything that uses it will stop working.`"
+      :expected="revokeName"
+      confirm-label="Revoke token"
+      :loading="revoking"
+      @confirm="revoke"
+    />
+  </div>
+</template>

@@ -1,0 +1,116 @@
+<script setup lang="ts">
+import type { Settings } from '~/types'
+
+const api = useApi()
+const toastError = useToastError()
+const toast = useToast()
+
+const READ_WARNING = 'Anyone who can reach this server can read private crates.'
+
+const publicUrl = ref('')
+const requireAuth = ref(true)
+const urlError = ref('')
+const loading = ref(true)
+const failed = ref(false)
+const saving = ref(false)
+
+function applySettings(current: Settings) {
+  publicUrl.value = current.public_url ?? ''
+  requireAuth.value = current.require_auth_for_read
+}
+
+async function load() {
+  loading.value = true
+  failed.value = false
+  try {
+    applySettings(await api.get<Settings>('/api/v1/admin/settings'))
+  } catch (err) {
+    failed.value = true
+    toastError(err)
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
+
+// An empty value clears the public URL. Otherwise it must be http or https with no trailing space.
+function urlProblem(text: string): string {
+  if (text === '') return ''
+  if (/\s$/.test(text)) return 'Remove the spaces at the end of the URL.'
+  try {
+    const url = new URL(text)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return ''
+  } catch {
+    // Fall through to the message below.
+  }
+  return 'Enter an http or https URL.'
+}
+
+async function save() {
+  urlError.value = urlProblem(publicUrl.value)
+  if (urlError.value) return
+
+  saving.value = true
+  try {
+    const body: Settings = {
+      public_url: publicUrl.value === '' ? null : publicUrl.value,
+      require_auth_for_read: requireAuth.value,
+    }
+    applySettings(await api.put<Settings>('/api/v1/admin/settings', body))
+    toast.add({ title: 'Settings saved', color: 'success' })
+  } catch (err) {
+    toastError(err)
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="flex max-w-2xl flex-col gap-6">
+    <h1 class="text-2xl font-semibold">Settings</h1>
+
+    <p v-if="loading" class="text-muted">Loading…</p>
+    <p v-else-if="failed" class="text-error">The settings could not be loaded.</p>
+
+    <form v-else class="flex flex-col gap-6" novalidate @submit.prevent="save">
+      <UFormField
+        label="Public URL"
+        name="public_url"
+        description="The address clients use to reach this server. Setup uses it in the cargo configuration. Leave empty to use the address this page was opened from."
+        :error="urlError || undefined"
+      >
+        <UInput
+          v-model="publicUrl"
+          name="public_url"
+          type="url"
+          placeholder="https://curator.example"
+          class="w-full"
+          autocomplete="off"
+          spellcheck="false"
+        />
+      </UFormField>
+
+      <div class="flex flex-col gap-3">
+        <USwitch
+          v-model="requireAuth"
+          name="require_auth_for_read"
+          label="Require a token to read"
+          description="Crate downloads and index requests need a read token."
+        />
+        <UAlert
+          v-if="!requireAuth"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :description="READ_WARNING"
+        />
+      </div>
+
+      <div>
+        <UButton type="submit" label="Save settings" :loading="saving" />
+      </div>
+    </form>
+  </div>
+</template>
