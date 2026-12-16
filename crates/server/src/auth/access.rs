@@ -81,8 +81,8 @@ pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, 
     let (Some(_), Some(cfg)) = (state.github.as_ref(), state.config.github.as_ref()) else {
         return Ok(EffectiveRole::None);
     };
-    let interval = secs(cfg.role_check_interval_secs);
-    let grace = secs(cfg.outage_grace_secs);
+    let interval = secs(cfg.role_check_interval_secs).min(VERY_STALE);
+    let grace = secs(cfg.outage_grace_secs).min(VERY_STALE);
     let mut row = load(state, user_id).await?;
     let mut unconfirmed = false;
     let now = Utc::now();
@@ -279,7 +279,7 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
     ) else {
         return Ok(());
     };
-    let interval = secs(cfg.role_check_interval_secs);
+    let interval = secs(cfg.role_check_interval_secs).min(VERY_STALE);
     let (mut access, refreshed) =
         match rotate(state, github, sealer, user_id, interval, false).await? {
             Rotation::Token { access, refreshed } => (access, refreshed),

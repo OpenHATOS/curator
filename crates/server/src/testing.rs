@@ -74,12 +74,23 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
 /// API URLs point at a mock (see [`mock_github_user`]), and the public URL is
 /// the test server's own base URL, so the redirect URI matches it.
 pub async fn spawn_with_github(pool: PgPool, org: &str) -> TestApp {
+    spawn_with_github_config(pool, org, |_| {}).await
+}
+
+/// Like [`spawn_with_github`], letting the caller customize the
+/// [`GithubConfig`] before starting the server.
+pub async fn spawn_with_github_config(
+    pool: PgPool,
+    org: &str,
+    customize: impl FnOnce(&mut GithubConfig),
+) -> TestApp {
     let github = MockServer::start().await;
     let github_url = Url::parse(&github.uri()).expect("mock URL");
-    let org = org.to_owned();
+    let mut github_config = test_github_config(org, &github_url);
+    customize(&mut github_config);
     let mut app = spawn_inner(pool, move |config, base| {
         config.public_url = Some(Url::parse(base).expect("test base URL"));
-        config.github = Some(test_github_config(&org, &github_url));
+        config.github = Some(github_config);
     })
     .await;
     app.github = Some(github);

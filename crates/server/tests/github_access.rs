@@ -24,7 +24,8 @@ use wiremock::{
 
 use common::{
     TEST_CLIENT_SECRET, TestApp, get_index, insert_github_user, mock_github_set_role,
-    mock_github_user, publish, spawn, spawn_with_github, token_body, wait_until,
+    mock_github_user, publish, spawn, spawn_with_github, spawn_with_github_config, token_body,
+    wait_until,
 };
 
 const ME: &str = "/api/v1/auth/me";
@@ -1137,4 +1138,83 @@ async fn token_made_by_token_keeps_creator(pool: PgPool) {
         "the minted token loses publish when its creator is demoted"
     );
     assert_eq!(status_with_token(&app, &child, REPOS).await, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn grace_above_24h_caps_elevated_access_at_24h(pool: PgPool) {
+    let app = spawn_with_github_config(pool.clone(), "acme", |cfg| {
+        cfg.outage_grace_secs = 48 * 3600;
+    })
+    .await;
+    github_down(gh(&app)).await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let token = token_for(&pool, Some(user_id), &[Scope::Read, Scope::Publish]).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours', \
+         last_ok_check_at = now() - interval '25 hours'",
+    )
+    .await;
+
+    // An unreachable check moves role_checked_at for retry scheduling, yet
+    // elevated access must remain capped at 24h after last_ok_check_at.
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::FORBIDDEN,
+        "session admin expires at 24h even when outage_grace_secs is 48h"
+    );
+    assert_eq!(
+        status_with_cookie(&app, &cookie, REPOS).await,
+        StatusCode::OK,
+        "session read stays available during outage"
+    );
+    assert_eq!(
+        publish(&app, "private", "demo", "0.1.0", "[]", &token)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+        "creator-capped publish token expires at 24h even when outage_grace_secs is 48h"
+    );
+    assert_eq!(
+        status_with_token(&app, &token, REPOS).await,
+        StatusCode::OK,
+        "creator-capped read stays available during outage"
+    );
+}
+
+#[sqlx::test]
+async fn check_interval_above_24h_still_checks_after_24h(pool: PgPool) {
+    let app = spawn_with_github_config(pool.clone(), "acme", |cfg| {
+        cfg.role_check_interval_secs = 48 * 3600;
+        cfg.outage_grace_secs = 48 * 3600;
+    })
+    .await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 1, "member").await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let token = token_for(&pool, Some(user_id), &[Scope::Read, Scope::Publish]).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours', \
+         last_ok_check_at = now() - interval '25 hours'",
+    )
+    .await;
+
+    // With interval > 24h, the 24h cap must still trigger a check and apply the
+    // demotion rather than serving the stale owner grant.
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::FORBIDDEN,
+        "demoted owner loses admin once 24h old even with 48h interval"
+    );
+    assert_eq!(me_role(&app, &cookie).await, "member");
+    assert_eq!(
+        publish(&app, "private", "demo", "0.1.0", "[]", &token)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(status_with_token(&app, &token, REPOS).await, StatusCode::OK);
 }
