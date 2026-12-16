@@ -1,6 +1,6 @@
 //! `GET /r/{repo}/api/v1/crates?q=&per_page=`: search crate names.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::bail;
 use axum::{
@@ -115,7 +115,11 @@ async fn repo_hits(pool: &PgPool, repo_id: i64, query: &str) -> anyhow::Result<V
 /// The union of the matches of every member of a virtual repo, sorted by
 /// lowercased name. A name held by several members appears once, with the
 /// version of the first member in precedence order.
+///
+/// A member's name blocks lower members even when the member holds no
+/// versions (a tombstone), as it does for downloads. Tombstones are not listed.
 async fn virtual_hits(pool: &PgPool, v: &RepoRow, query: &str) -> anyhow::Result<Vec<Hit>> {
+    let mut seen: HashSet<String> = HashSet::new();
     let mut merged: BTreeMap<String, Hit> = BTreeMap::new();
     for member in model::members(pool, v.id).await? {
         if member.kind == RepoKind::Virtual {
@@ -125,10 +129,25 @@ async fn virtual_hits(pool: &PgPool, v: &RepoRow, query: &str) -> anyhow::Result
             );
         }
         for hit in repo_hits(pool, member.id, query).await? {
-            merged.entry(hit.name_lower.clone()).or_insert(hit);
+            if !seen.contains(&hit.name_lower) {
+                merged.insert(hit.name_lower.clone(), hit);
+            }
         }
+        seen.extend(repo_names(pool, member.id, query).await?);
     }
     Ok(merged.into_values().collect())
+}
+
+/// The lowercased names of every crate in one repo that contain `query`,
+/// including crates with no versions.
+async fn repo_names(pool: &PgPool, repo_id: i64, query: &str) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT name_lower FROM crates WHERE repo_id = $1 AND strpos(name_lower, $2) > 0",
+    )
+    .bind(repo_id)
+    .bind(query)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// The highest non-yanked version, or the highest of all when every version

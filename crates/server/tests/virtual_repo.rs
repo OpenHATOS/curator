@@ -696,3 +696,42 @@ async fn captive_portal_higher_member_fails_closed(pool: PgPool) {
     let (status, body) = virtual_index(&app, "demo").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
+
+#[sqlx::test]
+async fn search_tombstone_hides_lower_member_name(pool: PgPool) {
+    let upstream = MockServer::start().await;
+    mount_config(&upstream).await;
+    mount_upstream_index(
+        &upstream,
+        "demo",
+        index_body(&[line("demo", "1.0.0", "aa")]),
+    )
+    .await;
+    let app = spawn(pool.clone()).await;
+    point_crates_io(&pool, &upstream, 300).await;
+    let response = publish(&app, PRIVATE, "demo", "0.1.0", NO_DEPS, &app.admin_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // Private keeps the name as a tombstone with no versions.
+    let private = repo(&pool, PRIVATE).await;
+    assert!(
+        local::delete_version(&pool, &private, "demo", "0.1.0", ACTOR)
+            .await
+            .expect("delete version")
+    );
+    // Cache crates-io's copy so that a search could list it.
+    let (status, _) = get_index(&app, CRATES_IO, "demo", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    set_order(&pool, &[PRIVATE, CRATES_IO]).await;
+
+    let body: Value = reqwest::Client::new()
+        .get(format!("{}/r/{VIRTUAL}/api/v1/crates?q=demo", app.base))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("search request")
+        .json()
+        .await
+        .expect("search JSON");
+    assert_eq!(body["meta"]["total"], json!(0), "{body}");
+    assert_eq!(body["crates"], json!([]), "{body}");
+}
