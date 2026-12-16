@@ -7,10 +7,12 @@ WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p curator-server
 
-# Placeholder for the web UI build. It provides an empty /dist; the UI build
-# replaces this stage.
-FROM busybox:stable AS ui
-RUN mkdir /dist
+# Build the admin UI as a static SPA. Nothing from this stage runs in the
+# image: the runtime only copies /dist.
+FROM node:26-slim AS ui
+WORKDIR /web
+COPY web/ ./
+RUN npm ci && npm run generate && cp -r .output/public /dist
 
 # Runtime image: the binary, the UI assets and nothing else.
 FROM gcr.io/distroless/cc-debian12

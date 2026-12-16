@@ -37,6 +37,27 @@ podman run --rm --network host \
   curator:dev
 ```
 
+## Web UI
+
+The admin UI is a static single-page app in `web/` (Nuxt 4 and Nuxt UI, no
+server-side rendering). The server serves it from `CURATOR_STATIC_DIR`. The
+container image builds it into `/app/ui`.
+
+- `just web` starts the Nuxt dev server on port 3000. It proxies `/api` and
+  `/r` to `127.0.0.1:8080`, so run `just server` in another terminal first.
+- `just build-ui` installs the web dependencies with `npm ci` and writes the
+  static build to `web/.output/public`.
+- `just web-e2e` builds the UI, starts `curator-server` on `127.0.0.1:18090`
+  with a fresh `curator_web_e2e` database, and runs the Playwright smoke test
+  in `web/e2e` against it. It needs `just db-up` and the Chromium browser from
+  `npx playwright install chromium`.
+
+Sign in as `admin`. The password is `admin_password` from the config file, or
+`CURATOR_ADMIN_PASSWORD`, which takes precedence. If neither is set, the server
+generates one and logs it on first start, as described above. The `admin` user
+is created only once. Changing the setting later does not change an existing
+admin user.
+
 ## Cargo setup
 
 Cargo 1.74 or newer is required. Curator uses the sparse protocol only.

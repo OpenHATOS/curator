@@ -3,7 +3,12 @@
 target
 data
 docs
-web
+web/node_modules
+web/.nuxt
+web/.output
+web/.data
+web/test-results
+web/playwright-report
 .env
 .env.*
 !.env.example

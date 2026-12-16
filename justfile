@@ -33,3 +33,7 @@ gen-api:
 
 web-test:
     cd web && npm test
+
+# Builds the UI, then runs the Playwright smoke test against a real server.
+web-e2e: build-ui
+    scripts/web-e2e.sh

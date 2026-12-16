@@ -31,3 +31,5 @@ web/.output
 web/.nuxt
 web/dist
 web/.data
+web/test-results
+web/playwright-report
