@@ -39,6 +39,13 @@ function clickButton(wrapper: VueWrapper, label: string) {
   return button.trigger('click')
 }
 
+// The owner controls render once /auth/me has answered, so wait for them before acting.
+async function mountAsOwner(props: { repo: Repo; allRepos: Repo[] }) {
+  const wrapper = await mountSuspended(MemberOrder, { props })
+  await vi.waitFor(() => expect(wrapper.find('button[aria-label^="Move"]').exists()).toBe(true))
+  return wrapper
+}
+
 function memberNames(wrapper: VueWrapper): (string | undefined)[] {
   return wrapper.findAll('li[data-member]').map((row) => row.attributes('data-member'))
 }
@@ -46,14 +53,14 @@ function memberNames(wrapper: VueWrapper): (string | undefined)[] {
 describe('MemberOrder', () => {
   beforeAll(() => {
     // Mounting outside /login runs the auth middleware, which asks for the session.
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
   })
 
   it('warns_remote_above_local_before_save', async () => {
     const put = vi.fn()
     registerEndpoint(putUrl, { method: 'PUT', handler: () => (put(), rust) })
 
-    const wrapper = await mountSuspended(MemberOrder, { props: { repo: rust, allRepos } })
+    const wrapper = await mountAsOwner({ repo: rust, allRepos })
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
 
     await wrapper.get('button[aria-label="Move crates-io up"]').trigger('click')
@@ -65,7 +72,7 @@ describe('MemberOrder', () => {
   })
 
   it('keyboard_reorder_buttons', async () => {
-    const wrapper = await mountSuspended(MemberOrder, { props: { repo: rust, allRepos } })
+    const wrapper = await mountAsOwner({ repo: rust, allRepos })
     expect(memberNames(wrapper)).toEqual(['private', 'crates-io'])
     expect(wrapper.get('button[aria-label="Move private up"]').attributes('disabled')).toBeDefined()
 
@@ -91,7 +98,7 @@ describe('MemberOrder', () => {
       handler: () => ({ ...rust, members: ['crates-io', 'private'] }),
     })
 
-    const wrapper = await mountSuspended(MemberOrder, { props: { repo: rust, allRepos } })
+    const wrapper = await mountAsOwner({ repo: rust, allRepos })
     await wrapper.get('button[aria-label="Move crates-io up"]').trigger('click')
     await clickButton(wrapper, 'Save')
 
@@ -106,7 +113,7 @@ describe('MemberOrder', () => {
       handler: () => ({ ...rust, members: ['private', 'crates-io'] }),
     })
 
-    const wrapper = await mountSuspended(MemberOrder, { props: { repo: rust, allRepos } })
+    const wrapper = await mountAsOwner({ repo: rust, allRepos })
     await wrapper.get('button[aria-label="Move crates-io up"]').trigger('click')
     await clickButton(wrapper, 'Save')
 

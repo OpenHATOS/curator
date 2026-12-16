@@ -5,8 +5,11 @@ const route = useRoute()
 const api = useApi()
 const toastError = useToastError()
 const toast = useToast()
+const { isOwner, load: loadMe } = useMe()
 
 const SCOPES: Scope[] = ['read', 'publish', 'admin']
+// A member can create only read tokens. The server enforces this; the form offers only what it accepts.
+const availableScopes = computed<Scope[]>(() => (isOwner.value ? SCOPES : ['read']))
 
 const tokens = ref<TokenInfo[]>([])
 const loading = ref(true)
@@ -26,6 +29,7 @@ async function load() {
 }
 
 onMounted(load)
+onMounted(loadMe)
 
 // Create modal. The secret lives only in `created`, which is cleared when the modal closes.
 const creating = ref(false)
@@ -84,7 +88,7 @@ async function create() {
 
   const body: CreateToken = {
     name: trimmed,
-    scopes: SCOPES.filter((scope) => scopes.value.includes(scope)),
+    scopes: availableScopes.value.filter((scope) => scopes.value.includes(scope)),
   }
   if (expiresOn.value !== '') body.expires_at = endOfDayUtc(expiresOn.value)
 
@@ -156,6 +160,7 @@ async function revoke() {
           <tr>
             <th scope="col" class="py-2 pr-4 font-medium">Name</th>
             <th scope="col" class="py-2 pr-4 font-medium">Scopes</th>
+            <th scope="col" class="py-2 pr-4 font-medium">Created by</th>
             <th scope="col" class="py-2 pr-4 font-medium">Created</th>
             <th scope="col" class="py-2 pr-4 font-medium">Last used</th>
             <th scope="col" class="py-2 pr-4 font-medium">Expires</th>
@@ -170,6 +175,7 @@ async function revoke() {
                 <UBadge v-for="scope in token.scopes" :key="scope" :label="scope" variant="subtle" />
               </div>
             </td>
+            <td class="py-3 pr-4 break-all">{{ token.created_by ?? '—' }}</td>
             <td class="py-3 pr-4 whitespace-nowrap"><RelativeTime :at="token.created_at" /></td>
             <td class="py-3 pr-4 whitespace-nowrap">
               <RelativeTime v-if="token.last_used_at" :at="token.last_used_at" />
@@ -224,7 +230,7 @@ async function revoke() {
               size="3"
               class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary"
             >
-              <option v-for="scope in SCOPES" :key="scope" :value="scope">{{ scope }}</option>
+              <option v-for="scope in availableScopes" :key="scope" :value="scope">{{ scope }}</option>
             </select>
             <span class="text-sm text-muted">Hold Ctrl or Cmd to choose more than one.</span>
             <span v-if="scopeError" class="text-sm text-error">{{ scopeError }}</span>

@@ -5,6 +5,7 @@ const route = useRoute()
 const api = useApi()
 const toastError = useToastError()
 const toast = useToast()
+const { isOwner, load: loadMe } = useMe()
 
 const name = computed(() => String(route.params.name))
 const path = computed(() => `/api/v1/admin/repos/${encodeURIComponent(name.value)}`)
@@ -29,6 +30,8 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
+    // The user is loaded with the repo, so the write controls appear in the same render.
+    await loadMe()
     const fetched = await api.get<Repo>(`/api/v1/admin/repos/${encodeURIComponent(name.value)}`)
     const stats =
       fetched.kind === 'remote' ? await api.get<Stats>('/api/v1/admin/stats') : null
@@ -147,7 +150,7 @@ async function remove() {
         <p v-else class="text-sm text-muted">Not checked yet.</p>
       </UCard>
 
-      <UCard>
+      <UCard v-if="isOwner">
         <template #header>
           <h2 class="font-semibold">Settings</h2>
         </template>
@@ -171,7 +174,7 @@ async function remove() {
 
       <div class="flex flex-col gap-3">
         <h2 class="font-semibold">Publish target</h2>
-        <label class="flex max-w-xs flex-col gap-1.5">
+        <label v-if="isOwner" class="flex max-w-xs flex-col gap-1.5">
           <span class="text-sm text-muted">Where crates published to this repo are stored</span>
           <select
             v-model="publishTarget"
@@ -184,6 +187,10 @@ async function remove() {
             <option v-for="member in localMembers" :key="member" :value="member">{{ member }}</option>
           </select>
         </label>
+        <p v-else class="text-sm">
+          <span class="text-muted">Where crates published to this repo are stored:</span>
+          {{ repo.virtual?.default_publish_target || 'None' }}
+        </p>
       </div>
 
       <ResolveExplainer :virtual-repo="repo.name" />
@@ -193,7 +200,11 @@ async function remove() {
       <UButton :to="browseHref" label="Browse crates" variant="outline" color="neutral" />
     </div>
 
-    <section aria-labelledby="danger-heading" class="flex flex-col gap-3 border-t border-default pt-6">
+    <section
+      v-if="isOwner"
+      aria-labelledby="danger-heading"
+      class="flex flex-col gap-3 border-t border-default pt-6"
+    >
       <h2 id="danger-heading" class="font-semibold text-error">Danger zone</h2>
       <p class="text-sm text-muted">
         Deleting a repository removes its crate records. Blobs stay on disk.

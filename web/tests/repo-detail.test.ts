@@ -45,7 +45,7 @@ const stats = {
 
 describe('repo detail page', () => {
   it('remote_repo_shows_settings_health_and_browse_link', async () => {
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/repos/crates-io', () => ({
       name: 'crates-io',
       kind: 'remote',
@@ -73,7 +73,7 @@ describe('repo detail page', () => {
   })
 
   it('virtual_repo_lists_members_without_browse_link', async () => {
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/repos/rust', () => virtualRepo('rust', ['private', 'crates-io']))
     registerEndpoint('/api/v1/admin/repos', () => allRepos)
 
@@ -88,7 +88,7 @@ describe('repo detail page', () => {
 
   it('publish_target_none_sends_null', async () => {
     let patched: unknown
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/repos/rust', () => virtualRepo('rust', ['private', 'crates-io']))
     registerEndpoint('/api/v1/admin/repos', () => allRepos)
     registerEndpoint('/api/v1/admin/repos/rust', {
@@ -111,7 +111,7 @@ describe('repo detail page', () => {
 
   it('delete_repo_requires_typed_name', async () => {
     const deletes: string[] = []
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/repos/crates-io', () => ({
       name: 'crates-io',
       kind: 'remote',
@@ -168,7 +168,7 @@ describe('repo detail page', () => {
   })
 
   it('reloads_when_route_param_changes', async () => {
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/repos', () => allRepos)
     registerEndpoint('/api/v1/admin/repos/rust', () => virtualRepo('rust', ['private', 'crates-io']))
     registerEndpoint('/api/v1/admin/repos/rust-alt', () => virtualRepo('rust-alt', ['crates-io']))

@@ -21,7 +21,7 @@ const upstreamField = 'input[name="upstream_index_url"]'
 describe('RepoForm', () => {
   beforeAll(() => {
     // Mounting outside /login runs the auth middleware, which asks for the session.
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
   })
 
   it('remote_fields_only_for_remote_kind', async () => {

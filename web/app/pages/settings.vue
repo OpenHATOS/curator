@@ -96,6 +96,9 @@ async function save() {
           autocomplete="off"
           spellcheck="false"
         />
+        <p class="mt-2 text-sm text-muted">
+          If you use GitHub sign-in, update the GitHub App's callback URL when you change this.
+        </p>
       </UFormField>
 
       <div class="flex flex-col gap-3">

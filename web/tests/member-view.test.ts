@@ -1,0 +1,184 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { registerEndpoint, mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import type { VueWrapper } from '@vue/test-utils'
+import DefaultLayout from '~/layouts/default.vue'
+import RepoDetailPage from '~/pages/repos/[name]/index.vue'
+import CratePage from '~/pages/crates/[repo]/[name].vue'
+import TokensPage from '~/pages/tokens.vue'
+import type { CrateDetail, Me, Repo } from '~/types'
+
+const { navigateTo } = vi.hoisted(() => ({ navigateTo: vi.fn() }))
+mockNuxtImport('navigateTo', () => navigateTo)
+
+const member: Me = { username: 'octocat', kind: 'github', role: 'member' }
+const created = '2026-01-01T00:00:00Z'
+const remoteSettings = {
+  upstream_index_url: 'https://index.crates.io/',
+  metadata_ttl_secs: 600,
+  negative_ttl_secs: 300,
+  mirror_upstream_yanks: true,
+}
+const localRepo: Repo = { name: 'private', kind: 'local', members: [], created_at: created }
+const remoteRepo: Repo = {
+  name: 'crates-io',
+  kind: 'remote',
+  members: [],
+  created_at: created,
+  remote: remoteSettings,
+}
+const virtualRepo: Repo = {
+  name: 'rust',
+  kind: 'virtual',
+  members: ['private', 'crates-io'],
+  created_at: created,
+  virtual: { default_publish_target: 'private' },
+}
+
+const version = {
+  version: '1.0.0',
+  cksum: 'a'.repeat(64),
+  yanked: false,
+  upstream_yanked: false,
+  yank_override: null,
+  cached: true,
+  fetched_at: '2026-12-15T10:00:00Z',
+  published_at: null,
+}
+
+const mounted: { unmount: () => void }[] = []
+
+beforeEach(() => {
+  navigateTo.mockClear()
+  registerEndpoint('/api/v1/auth/me', () => member)
+})
+
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount()
+})
+
+/** The cached user is set once /auth/me has answered. Write controls depend on it, so tests wait for it. */
+async function waitForSignedIn() {
+  const me = useState<Me | null>('me', () => null)
+  await vi.waitFor(() => expect(me.value?.role).toBe('member'))
+}
+
+function buttonLabels(wrapper: VueWrapper) {
+  return wrapper.findAll('button').map((button) => button.text())
+}
+
+describe('member view', () => {
+  it('member_sees_no_write_controls', async () => {
+    registerEndpoint('/api/v1/admin/repos/rust', () => virtualRepo)
+    registerEndpoint('/api/v1/admin/repos', () => [localRepo, remoteRepo, virtualRepo])
+    const wrapper = await mountSuspended(RepoDetailPage, { route: '/repos/rust' })
+    mounted.push(wrapper)
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Members, in order'))
+    await waitForSignedIn()
+
+    // The order is still shown, read-only.
+    expect(wrapper.findAll('li[data-member]').map((row) => row.attributes('data-member'))).toEqual([
+      'private',
+      'crates-io',
+    ])
+    expect(wrapper.find('[data-handle]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label^="Move"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label^="Remove"]').exists()).toBe(false)
+    expect(wrapper.find('select[name="add_member"]').exists()).toBe(false)
+    expect(wrapper.find('select[name="default_publish_target"]').exists()).toBe(false)
+    expect(buttonLabels(wrapper)).not.toContain('Save')
+    expect(buttonLabels(wrapper)).not.toContain('Reset')
+    expect(buttonLabels(wrapper)).not.toContain('Delete repository')
+    expect(wrapper.text()).toContain('private')
+  })
+
+  it('member_sees_no_repo_settings_or_danger_zone', async () => {
+    registerEndpoint('/api/v1/admin/repos/crates-io', () => remoteRepo)
+    registerEndpoint('/api/v1/admin/stats', () => ({
+      repos: 2,
+      crates: 0,
+      versions: 0,
+      cached_blobs: 0,
+      blob_bytes: 0,
+      upstreams: [{ repo: 'crates-io', ok: true, last_checked_at: '2026-12-15T11:00:00Z' }],
+    }))
+    const wrapper = await mountSuspended(RepoDetailPage, { route: '/repos/crates-io' })
+    mounted.push(wrapper)
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Upstream'))
+    await waitForSignedIn()
+
+    expect(wrapper.text()).not.toContain('Settings')
+    expect(wrapper.text()).not.toContain('Danger zone')
+    expect(buttonLabels(wrapper)).not.toContain('Delete repository')
+    expect(buttonLabels(wrapper)).not.toContain('Save settings')
+  })
+
+  it('member_sees_no_crate_write_controls', async () => {
+    registerEndpoint('/api/v1/admin/repos/crates-io', () => remoteRepo)
+    registerEndpoint('/api/v1/admin/repos/crates-io/crates/serde', (): CrateDetail => ({
+      repo: 'crates-io',
+      name: 'serde',
+      versions: [version],
+      tombstone: false,
+    }))
+    const wrapper = await mountSuspended(CratePage, { route: '/crates/crates-io/serde' })
+    mounted.push(wrapper)
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1.0.0'))
+    await waitForSignedIn()
+
+    expect(wrapper.text()).not.toContain('Override')
+    expect(wrapper.find('button[aria-label^="Override"]').exists()).toBe(false)
+  })
+
+  it('member_crate_page_on_local_repo_has_no_delete_or_release', async () => {
+    registerEndpoint('/api/v1/admin/repos/private', () => localRepo)
+    registerEndpoint('/api/v1/admin/repos/private/crates/serde', (): CrateDetail => ({
+      repo: 'private',
+      name: 'serde',
+      versions: [version],
+      tombstone: false,
+    }))
+    const wrapper = await mountSuspended(CratePage, { route: '/crates/private/serde' })
+    mounted.push(wrapper)
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1.0.0'))
+    await waitForSignedIn()
+
+    expect(wrapper.find('button[aria-label^="Delete version"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Crate name')
+    expect(buttonLabels(wrapper)).not.toContain('Release name')
+  })
+
+  it('member_nav_hides_audit_and_settings', async () => {
+    const wrapper = await mountSuspended(DefaultLayout, {
+      slots: { default: () => 'page body' },
+    })
+    mounted.push(wrapper)
+
+    await waitForSignedIn()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Role: member'))
+
+    const labels = wrapper.findAll('nav a').map((link) => link.text())
+    expect(labels).toContain('Tokens')
+    expect(labels).toContain('Repositories')
+    expect(labels).not.toContain('Audit')
+    expect(labels).not.toContain('Settings')
+    expect(wrapper.text()).toContain('Signed in as octocat')
+  })
+
+  it('member_token_scope_read_only', async () => {
+    registerEndpoint('/api/v1/admin/tokens', () => [])
+    const wrapper = await mountSuspended(TokensPage, { route: '/tokens?create=read' })
+    mounted.push(wrapper)
+
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+    await waitForSignedIn()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement
+    await vi.waitFor(() => {
+      const options = [...dialog.querySelectorAll<HTMLOptionElement>('select[name="scopes"] option')]
+      expect(options.map((option) => option.value)).toEqual(['read'])
+    })
+  })
+})

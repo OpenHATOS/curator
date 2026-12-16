@@ -5,6 +5,7 @@ const route = useRoute()
 const api = useApi()
 const toastError = useToastError()
 const toast = useToast()
+const { isOwner, load: loadMe } = useMe()
 
 const repoName = computed(() => String(route.params.repo))
 const crateName = computed(() => String(route.params.name))
@@ -31,7 +32,9 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
-    const [fetchedRepo, fetchedDetail] = await Promise.all([
+    // The user is loaded with the crate, so the write controls appear in the same render.
+    const [, fetchedRepo, fetchedDetail] = await Promise.all([
+      loadMe(),
       api.get<Repo>(repoPath.value),
       api.get<CrateDetail>(cratePath.value),
     ])
@@ -49,7 +52,10 @@ async function load() {
 
 watch([repoName, crateName], load, { immediate: true })
 
-const canEdit = computed(() => repo.value?.kind === 'remote' || repo.value?.kind === 'local')
+// Members read crates but do not change them. Only owners see the override, delete and release controls.
+const canEdit = computed(
+  () => isOwner.value && (repo.value?.kind === 'remote' || repo.value?.kind === 'local'),
+)
 
 // Releasing a name is offered only once every version is gone, so it is a tombstone.
 const isTombstone = computed(
@@ -256,7 +262,7 @@ async function releaseName() {
     </div>
 
     <section
-      v-if="repo.kind === 'local'"
+      v-if="repo.kind === 'local' && isOwner"
       aria-labelledby="danger-heading"
       class="flex flex-col gap-3 border-t border-default pt-6"
     >

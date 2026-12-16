@@ -38,7 +38,7 @@ function fill(selector: string, value: string) {
 }
 
 async function mountTokens(sent: unknown[], path = '/tokens') {
-  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
   registerEndpoint('/api/v1/admin/tokens', () => [])
   registerEndpoint('/api/v1/admin/tokens', {
     method: 'POST',
@@ -83,6 +83,23 @@ describe('tokens page', () => {
     await vi.waitFor(() => expect(document.body.textContent).not.toContain(secret))
   })
 
+  it('tokens_show_created_by', async () => {
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
+    registerEndpoint('/api/v1/admin/tokens', () => [
+      { ...info, created_by: 'octocat' },
+      { ...info, id: 8, name: 'legacy', created_by: null },
+    ])
+    const wrapper = await mountSuspended(TokensPage, { route: '/tokens' })
+    mounted.push(wrapper)
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('legacy'))
+    const headers = wrapper.findAll('th').map((header) => header.text())
+    expect(headers).toContain('Created by')
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows[0].findAll('td')[2].text()).toBe('octocat')
+    expect(rows[1].findAll('td')[2].text()).toBe('—')
+  })
+
   it('create_preset_from_query', async () => {
     await mountTokens([], '/tokens?create=read')
 
@@ -112,7 +129,7 @@ describe('tokens page', () => {
 
   it('revoke_sends_nothing_until_the_name_is_typed_and_cancel_sends_nothing', async () => {
     const deletes: string[] = []
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/tokens', () => [info])
     registerEndpoint('/api/v1/admin/tokens/7', {
       method: 'DELETE',
@@ -151,7 +168,7 @@ describe('tokens page', () => {
 
   it('modal_cannot_close_while_the_create_request_is_pending', async () => {
     let finishCreate: () => void = () => {}
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/tokens', () => [])
     registerEndpoint('/api/v1/admin/tokens', {
       method: 'POST',

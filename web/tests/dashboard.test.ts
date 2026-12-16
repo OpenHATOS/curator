@@ -7,7 +7,7 @@ mockNuxtImport('navigateTo', () => navigateTo)
 
 describe('dashboard', () => {
   it('dashboard_shows_counts_upstream_health_and_audit', async () => {
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/stats', () => ({
       repos: 3,
       crates: 12,

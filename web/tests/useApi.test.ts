@@ -17,7 +17,20 @@ describe('useApi', () => {
     await expect(api.get('/api/v1/admin/repos')).rejects.toMatchObject({ status: 401 })
 
     const next = encodeURIComponent(useRoute().fullPath)
-    expect(navigateTo).toHaveBeenCalledWith(`/login?next=${next}`)
+    expect(navigateTo).toHaveBeenCalledWith(`/login?reason=expired&next=${next}`)
+  })
+
+  it('401_drops_the_cached_user', async () => {
+    registerEndpoint('/api/v1/admin/repos', (event) => {
+      setResponseStatus(event, 401)
+      return { errors: [{ detail: 'Unauthorized' }] }
+    })
+    const cached = useState<{ username: string; role: string; kind: string } | null>('me', () => null)
+    cached.value = { username: 'admin', role: 'owner', kind: 'password' }
+
+    await expect(useApi().get('/api/v1/admin/repos')).rejects.toMatchObject({ status: 401 })
+
+    expect(cached.value).toBeNull()
   })
 
   it('api_error_detail', async () => {

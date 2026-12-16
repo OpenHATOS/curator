@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import type { Me } from '~/types'
 import { ApiError } from '~/composables/useApi'
 
-const me = useState<Me | null>('me', () => null)
+const { me, isOwner, load, clear } = useMe()
 const api = useApi()
 const toastError = useToastError()
 
+// Audit and Settings are owner-only. Members do not see them, and the server refuses them anyway.
 const links = [
-  { label: 'Dashboard', to: '/' },
-  { label: 'Repositories', to: '/repos' },
-  { label: 'Crates', to: '/crates' },
-  { label: 'Tokens', to: '/tokens' },
-  { label: 'Settings', to: '/settings' },
-  { label: 'Setup', to: '/setup' },
-  { label: 'Audit', to: '/audit' },
+  { label: 'Dashboard', to: '/', ownerOnly: false },
+  { label: 'Repositories', to: '/repos', ownerOnly: false },
+  { label: 'Crates', to: '/crates', ownerOnly: false },
+  { label: 'Tokens', to: '/tokens', ownerOnly: false },
+  { label: 'Settings', to: '/settings', ownerOnly: true },
+  { label: 'Setup', to: '/setup', ownerOnly: false },
+  { label: 'Audit', to: '/audit', ownerOnly: true },
 ]
+const visibleLinks = computed(() => links.filter((link) => !link.ownerOnly || isOwner.value))
+
+onMounted(load)
 
 async function logout() {
   try {
@@ -26,7 +29,7 @@ async function logout() {
     }
     // A 401 means the session is already gone on the server, so signing out here is correct.
   }
-  me.value = null
+  clear()
   await navigateTo('/login')
 }
 </script>
@@ -37,7 +40,7 @@ async function logout() {
       <p class="text-lg font-semibold">Curator</p>
       <nav aria-label="Main" class="flex flex-col gap-1">
         <NuxtLink
-          v-for="link in links"
+          v-for="link in visibleLinks"
           :key="link.to"
           :to="link.to"
           class="rounded-md px-3 py-2 text-sm hover:bg-elevated focus-visible:ring-2 focus-visible:ring-primary"
@@ -47,7 +50,10 @@ async function logout() {
         </NuxtLink>
       </nav>
       <div class="mt-auto flex flex-col gap-2 text-sm">
-        <p v-if="me" class="truncate text-muted">Signed in as {{ me.username }}</p>
+        <div v-if="me" class="flex flex-col gap-1">
+          <p class="truncate text-muted">Signed in as {{ me.username }}</p>
+          <p class="text-muted">Role: {{ me.role }}</p>
+        </div>
         <UButton label="Logout" variant="outline" color="neutral" @click="logout" />
       </div>
     </aside>

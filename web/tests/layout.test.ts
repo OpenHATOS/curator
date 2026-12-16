@@ -12,7 +12,7 @@ mockNuxtImport('navigateTo', () => navigateTo)
 mockNuxtImport('useToastError', () => () => toastError)
 
 async function clickLogout() {
-  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
   const wrapper = await mountSuspended(DefaultLayout, {
     slots: { default: () => 'page body' },
   })

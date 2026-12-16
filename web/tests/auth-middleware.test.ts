@@ -19,7 +19,7 @@ describe('auth middleware', () => {
 
   it('login_page_with_trailing_slash_is_not_protected', async () => {
     // The static server redirects /login to /login/. The login page must still
-    // be exempt, or a signed-in user is sent back to /login?next=/login/.
+    // be exempt, or a signed-in user is sent back to /login?reason=expired&next=/login/.
     registerEndpoint('/api/v1/auth/me', (event) => {
       setResponseStatus(event, 401)
       return { errors: [{ detail: 'Unauthorized' }] }
@@ -38,7 +38,7 @@ describe('auth middleware', () => {
 
     await run('/repos/')
 
-    expect(navigateTo).toHaveBeenCalledWith('/login?next=%2Frepos%2F')
+    expect(navigateTo).toHaveBeenCalledWith('/login?reason=expired&next=%2Frepos%2F')
   })
 
   it('login_page_without_trailing_slash_is_not_protected', async () => {
@@ -60,6 +60,6 @@ describe('auth middleware', () => {
 
     await run('/loginx')
 
-    expect(navigateTo).toHaveBeenCalledWith('/login?next=%2Floginx')
+    expect(navigateTo).toHaveBeenCalledWith('/login?reason=expired&next=%2Floginx')
   })
 })

@@ -15,7 +15,7 @@ const repos = [
 ]
 
 beforeAll(() => {
-  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
 })
 
 describe('settings page', () => {

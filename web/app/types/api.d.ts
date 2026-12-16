@@ -234,12 +234,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** `GET /api/v1/admin/tokens`: active tokens. Secrets are never listed. */
+        /**
+         * `GET /api/v1/admin/tokens`: active tokens. Secrets are never listed. A
+         *     member gets only the tokens it created.
+         */
         get: operations["list_tokens"];
         put?: never;
         /**
          * `POST /api/v1/admin/tokens`: create a token. The secret is in the response
-         *     only.
+         *     only. A member may create only `read` tokens.
          */
         post: operations["create_token"];
         delete?: never;
@@ -258,8 +261,61 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** `DELETE /api/v1/admin/tokens/{id}`: revoke a token. */
+        /**
+         * `DELETE /api/v1/admin/tokens/{id}`: revoke a token. A member may revoke only
+         *     its own; another user's token answers 404, so its existence stays hidden.
+         */
         delete: operations["revoke_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/github/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/auth/github/callback`. Exchanges the code, checks the org role
+         *     and starts a session. Answers with an HTML page: 200 when signed in, 403
+         *     when refused, 400 for a bad or spent link, 503 when GitHub cannot be asked.
+         * @description # Errors
+         *
+         *     Returns `Internal` when the database fails, 409 when no public URL is set,
+         *     and 404 when GitHub sign-in is not configured.
+         */
+        get: operations["callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/github/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/auth/github/start`. Records a sign-in attempt and redirects to
+         *     GitHub's authorize page.
+         * @description # Errors
+         *
+         *     Returns 404 when GitHub sign-in is not configured, 409 when no public URL
+         *     is set, 503 when too many attempts are pending, and `Internal` when the
+         *     database fails.
+         */
+        get: operations["start"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -319,13 +375,30 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /api/v1/auth/me`. Returns the caller: the admin username for a session
-         *     (`"admin"`), or `token:<name>` for an API token.
+         * `GET /api/v1/auth/me`. Returns the caller's actor name (`admin`,
+         *     `github:<login>` or `token:<name>`), its role and how it signed in.
          * @description # Errors
          *
          *     Returns `Unauthorized` when there is no valid session or token.
          */
         get: operations["me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/methods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** `GET /api/v1/auth/methods`. Which sign-in methods the login page offers. */
+        get: operations["methods"];
         put?: never;
         post?: never;
         delete?: never;
@@ -348,6 +421,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             target: string;
+        };
+        /** @description The sign-in methods the server offers. */
+        AuthMethods: {
+            github: boolean;
+            password: boolean;
         };
         /** @description A crate with all of its versions. */
         CrateDetail: {
@@ -403,6 +481,14 @@ export interface components {
         };
         /** @description The signed-in user. */
         Me: {
+            /** @description `github`, `password` or `token`. */
+            kind: string;
+            /** @description `owner` or `member`. */
+            role: string;
+            /**
+             * @description The bare GitHub login for a GitHub user, `admin` for the password
+             *     admin, or `token:<name>` for an API token.
+             */
             username: string;
         };
         /** @description What one member of a virtual repo reported for a crate name. */
@@ -504,6 +590,11 @@ export interface components {
         TokenInfo: {
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description The GitHub login of the user who created the token, or `admin` for a
+             *     token made by the password admin.
+             */
+            created_by?: string | null;
             /** Format: date-time */
             expires_at?: string | null;
             /** Format: int64 */
@@ -641,7 +732,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The caller lacks the admin scope */
+            /** @description The caller lacks the read scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1108,7 +1199,7 @@ export interface operations {
                     "application/json": components["schemas"]["Stats"];
                 };
             };
-            /** @description The caller lacks the admin scope */
+            /** @description The caller lacks the read scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1126,7 +1217,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active tokens */
+            /** @description Active tokens; a member sees only its own */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1135,7 +1226,14 @@ export interface operations {
                     "application/json": components["schemas"]["TokenInfo"][];
                 };
             };
-            /** @description The caller lacks the admin scope */
+            /** @description No signed-in caller */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller is neither an admin nor a member */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1173,6 +1271,20 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description No signed-in caller */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller is neither an admin nor a member, or a member asked for a scope other than read */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     revoke_token: {
@@ -1194,8 +1306,108 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No such active token */
+            /** @description No signed-in caller */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller is neither an admin nor a member */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such active token, or not one the caller may revoke */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    callback: {
+        parameters: {
+            query?: {
+                /** @description The authorization code from GitHub */
+                code?: string;
+                /** @description The state sent to GitHub */
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed in: an HTML page that sets the session cookie and continues */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The sign-in link has expired or was used */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Signed in to GitHub but not allowed in */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub could not be reached */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start: {
+        parameters: {
+            query?: {
+                /** @description Path to open after sign-in. Anything but a same-origin path becomes `/`. */
+                next?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to GitHub; sets the curator_login cookie */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description GitHub sign-in is not configured */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No public URL is set */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many pending sign-ins */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1227,6 +1439,13 @@ export interface operations {
             };
             /** @description Wrong username or password */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Password login is disabled */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1276,6 +1495,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    methods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sign-in methods on offer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMethods"];
+                };
             };
         };
     };
