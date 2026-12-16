@@ -101,20 +101,23 @@ impl IntoResponse for AppError {
     }
 }
 
-/// Rewrites a non-JSON error response into the cargo error shape. Axum's own
-/// rejections (a bad JSON body, a bad query or path) and its default 405 are
-/// plain text, so they get the same `{"errors":[{"detail":...}]}` body as the
-/// errors the handlers return.
+/// Rewrites a non-JSON, non-HTML error response into the cargo error shape.
+/// Axum's own rejections (a bad JSON body, a bad query or path) and its default
+/// 405 are plain text, so they get the same `{"errors":[{"detail":...}]}` body
+/// as the errors the handlers return, while deliberate browser HTML error pages
+/// (such as the GitHub sign-in callback) pass through unchanged.
 pub async fn json_error_bodies(request: Request, next: Next) -> Response {
     let response = next.run(request).await;
     let status = response.status();
     let is_error = status.is_client_error() || status.is_server_error();
-    let is_json = response
+    let preserve = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/json"));
-    if !is_error || is_json {
+        .is_some_and(|value| {
+            value.starts_with("application/json") || value.starts_with("text/html")
+        });
+    if !is_error || preserve {
         return response;
     }
 

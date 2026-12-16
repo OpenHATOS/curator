@@ -704,6 +704,29 @@ async fn member_login_gets_read(pool: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN, "members do not admin");
 }
 
+async fn assert_html_page(response: reqwest::Response, expected_status: StatusCode) -> String {
+    assert_eq!(response.status(), expected_status);
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.starts_with("text/html"),
+        "expected text/html content-type, got {content_type:?}"
+    );
+    assert_eq!(
+        response.headers().get(header::CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'")
+    );
+    let body = response.text().await.unwrap();
+    assert!(
+        body.starts_with("<!DOCTYPE html>"),
+        "expected rendered HTML document, got: {body}"
+    );
+    body
+}
+
 #[sqlx::test]
 async fn non_member_refused_and_audited(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
@@ -711,14 +734,13 @@ async fn non_member_refused_and_audited(pool: PgPool) {
     let (attempt, state) = start_sign_in(&app, "/").await;
 
     let response = finish_sign_in(&app, &attempt, &state).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(
         set_cookies(&response)
             .iter()
             .all(|c| !c.starts_with("curator_session="))
     );
-    let body = response.text().await.unwrap();
-    assert!(body.contains(NOT_MEMBER), "{body}");
+    let body = assert_html_page(response, StatusCode::FORBIDDEN).await;
+    assert!(body.contains(&format!("<p>{NOT_MEMBER}</p>")), "{body}");
     assert!(!body.contains("single sign-on"), "{body}");
 
     let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
@@ -741,9 +763,8 @@ async fn pending_member_refused(pool: PgPool) {
     let (attempt, state) = start_sign_in(&app, "/").await;
 
     let response = finish_sign_in(&app, &attempt, &state).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = response.text().await.unwrap();
-    assert!(body.contains(NOT_MEMBER), "{body}");
+    let body = assert_html_page(response, StatusCode::FORBIDDEN).await;
+    assert!(body.contains(&format!("<p>{NOT_MEMBER}</p>")), "{body}");
 }
 
 #[sqlx::test]
@@ -753,11 +774,10 @@ async fn sso_refusal_asks_for_authorisation(pool: PgPool) {
     let (attempt, state) = start_sign_in(&app, "/").await;
 
     let response = finish_sign_in(&app, &attempt, &state).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = response.text().await.unwrap();
-    assert!(body.contains(NOT_MEMBER), "{body}");
+    let body = assert_html_page(response, StatusCode::FORBIDDEN).await;
+    assert!(body.contains(&format!("<p>{NOT_MEMBER}</p>")), "{body}");
     assert!(
-        body.contains("Authorise the curator app for acme's single sign-on and try again."),
+        body.contains("<p>Authorise the curator app for acme's single sign-on and try again.</p>"),
         "{body}"
     );
 }
@@ -773,8 +793,8 @@ async fn state_reuse_refused(pool: PgPool) {
     );
 
     let again = finish_sign_in(&app, &attempt, &state).await;
-    assert_eq!(again.status(), StatusCode::BAD_REQUEST, "single use");
-    assert!(again.text().await.unwrap().contains(EXPIRED));
+    let body = assert_html_page(again, StatusCode::BAD_REQUEST).await;
+    assert!(body.contains(&format!("<p>{EXPIRED}</p>")), "{body}");
 }
 
 #[sqlx::test]
@@ -784,12 +804,12 @@ async fn state_mismatch_refused(pool: PgPool) {
     let (attempt, state) = start_sign_in(&app, "/").await;
 
     let wrong = finish_sign_in(&app, &attempt, "not-the-state").await;
-    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
-    assert!(wrong.text().await.unwrap().contains(EXPIRED));
+    let body = assert_html_page(wrong, StatusCode::BAD_REQUEST).await;
+    assert!(body.contains(&format!("<p>{EXPIRED}</p>")), "{body}");
 
     // A mismatch still uses the attempt up.
     let right = finish_sign_in(&app, &attempt, &state).await;
-    assert_eq!(right.status(), StatusCode::BAD_REQUEST, "attempt is gone");
+    assert_html_page(right, StatusCode::BAD_REQUEST).await;
 }
 
 #[sqlx::test]
@@ -800,8 +820,8 @@ async fn callback_without_cookie_refused(pool: PgPool) {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(response.text().await.unwrap().contains(EXPIRED));
+    let body = assert_html_page(response, StatusCode::BAD_REQUEST).await;
+    assert!(body.contains(&format!("<p>{EXPIRED}</p>")), "{body}");
 }
 
 #[sqlx::test]
@@ -818,11 +838,59 @@ async fn callback_unreachable_is_503(pool: PgPool) {
     let (attempt, state) = start_sign_in(&app, "/").await;
 
     let response = finish_sign_in(&app, &attempt, &state).await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body = response.text().await.unwrap();
+    let body = assert_html_page(response, StatusCode::SERVICE_UNAVAILABLE).await;
     assert!(
-        body.contains("GitHub could not be reached. Try again in a moment."),
+        body.contains("<p>GitHub could not be reached. Try again in a moment.</p>"),
         "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn callback_config_errors_remain_json(pool: PgPool) {
+    let no_github = spawn(pool.clone()).await;
+    let response = no_redirects()
+        .get(format!("{}{CALLBACK}?code=x&state=y", no_github.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/json"))
+    );
+    assert_eq!(
+        body_detail(response).await,
+        "GitHub sign-in is not configured"
+    );
+
+    let mock = MockServer::start().await;
+    let mock_url = Url::parse(&mock.uri()).unwrap();
+    let no_public = spawn_with(pool.clone(), |cfg| {
+        cfg.github = Some(test_github_config("acme", &mock_url));
+    })
+    .await;
+    sqlx::query(
+        "INSERT INTO login_attempts (id, state, code_verifier, next, expires_at) \
+         VALUES ('attempt-1', 'state-1', 'verifier-1', '/', now() + interval '10 minutes')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = finish_sign_in(&no_public, "attempt-1", "state-1").await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/json"))
+    );
+    assert_eq!(
+        body_detail(response).await,
+        "set public_url before using GitHub sign-in"
     );
 }
 
