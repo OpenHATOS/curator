@@ -7,12 +7,17 @@ mod common;
 
 use std::time::Duration;
 
-use curator_core::{api::Me, scope::Scope};
+use curator_core::{
+    api::{AuthMethods, Me},
+    scope::Scope,
+};
 use curator_server::{
     auth::{Role, tokens, users},
+    config::GithubConfig,
     github::crypto::Sealer,
     settings,
 };
+use url::Url;
 use futures::future::join_all;
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -23,8 +28,9 @@ use wiremock::{
 };
 
 use common::{
-    TEST_CLIENT_SECRET, TestApp, get_index, github_login, insert_github_user, mock_github_set_role,
-    mock_github_user, publish, spawn, spawn_with_github, spawn_with_github_config, token_body,
+    TEST_CLIENT_SECRET, TestApp, get_index, github_login, insert_github_user,
+    insert_github_user_with_authority, mock_github_set_role, mock_github_user, publish, spawn,
+    spawn_with, spawn_with_github, spawn_with_github_config, test_github_config, token_body,
     wait_until,
 };
 
@@ -129,7 +135,7 @@ fn role_check_done(user_id: i64) -> String {
 async fn fresh_role_makes_no_github_call(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     no_github_calls(gh(&app)).await;
-    let (_, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
 
     assert_eq!(
         status_with_cookie(&app, &cookie, AUDIT).await,
@@ -142,7 +148,7 @@ async fn fresh_role_makes_no_github_call(pool: PgPool) {
 async fn stale_role_served_then_rechecked_in_background(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     mock_github_user(gh(&app), "octo", 1, "member").await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     age_user(
         &pool,
         user_id,
@@ -169,7 +175,7 @@ async fn stale_role_served_then_rechecked_in_background(pool: PgPool) {
 async fn demotion_drops_admin(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     mock_github_user(gh(&app), "octo", 1, "admin").await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     let admin_token = token_for(&pool, Some(user_id), &[Scope::Admin]).await;
     let legacy_token = token_for(&pool, None, &[Scope::Admin]).await;
     // Stale for more than a day: the request waits for the check.
@@ -210,7 +216,7 @@ async fn demotion_drops_admin(pool: PgPool) {
 async fn removal_deletes_sessions_and_blocks_tokens(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     mock_github_user(gh(&app), "mona", 2, "none").await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
     let token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
     age_user(
         &pool,
@@ -258,7 +264,7 @@ async fn refresh_rejected_is_lost(pool: PgPool) {
         .expect(1)
         .mount(github)
         .await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
     age_user(
         &pool,
         user_id,
@@ -284,7 +290,7 @@ async fn refresh_rejected_is_lost(pool: PgPool) {
 async fn outage_within_grace_keeps_owner(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     github_down(gh(&app)).await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     age_user(
         &pool,
         user_id,
@@ -310,7 +316,7 @@ async fn outage_within_grace_keeps_owner(pool: PgPool) {
 async fn outage_past_grace_keeps_read_drops_publish(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     github_down(gh(&app)).await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     let token = token_for(&pool, Some(user_id), &[Scope::Read, Scope::Publish]).await;
     assert!(
         publish(&app, "private", "demo", "0.1.0", "[]", &token)
@@ -352,7 +358,7 @@ async fn unreachable_backs_off_60s(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     let github = gh(&app);
     github_down(github).await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     age_user(
         &pool,
         user_id,
@@ -441,7 +447,7 @@ async fn refresh_is_single_flight_and_rotates(pool: PgPool) {
         .mount(github)
         .await;
 
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
     let expired_and_stale = "role_checked_at = now() - interval '2 hours', \
          access_token_expires_at = now() - interval '1 minute'";
     age_user(&pool, user_id, expired_and_stale).await;
@@ -495,7 +501,7 @@ async fn undecryptable_tokens_require_reauth(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     no_github_calls(gh(&app)).await;
     // A: the access token cannot be opened and is still valid.
-    let (first, first_cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (first, first_cookie) = insert_github_user(&app, "mona", Role::Member).await;
     age_user(
         &pool,
         first,
@@ -503,7 +509,7 @@ async fn undecryptable_tokens_require_reauth(pool: PgPool) {
     )
     .await;
     // B: the access token has expired and the refresh token cannot be opened.
-    let (second, second_cookie) = insert_github_user(&pool, "octo", Role::Member).await;
+    let (second, second_cookie) = insert_github_user(&app, "octo", Role::Member).await;
     age_user(
         &pool,
         second,
@@ -542,7 +548,7 @@ async fn anonymous_read_never_calls_github(pool: PgPool) {
 
     // A token whose creator has lost access is served as anonymous on a public
     // read, and GitHub is not asked.
-    let (user_id, _) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, _) = insert_github_user(&app, "mona", Role::Member).await;
     let token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
     users::lose_access(&pool, user_id, "auth.role_lost", "removed")
         .await
@@ -607,7 +613,7 @@ async fn unauthorized_once_refreshes_and_keeps_role(pool: PgPool) {
     mock_github_user(github, "octo", 1, "admin").await;
     membership_rejected(github, Some(1)).await;
     mock_refresh(github, "ghr_test_refresh", "ghr_after_401", 1).await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     age_user(
         &pool,
         user_id,
@@ -631,7 +637,7 @@ async fn unauthorized_after_refresh_is_lost(pool: PgPool) {
     mock_github_user(github, "mona", 2, "member").await;
     membership_rejected(github, None).await;
     mock_refresh(github, "ghr_test_refresh", "ghr_after_401", 1).await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
     age_user(
         &pool,
         user_id,
@@ -662,7 +668,7 @@ async fn near_expiry_refresh_then_unauthorized_is_lost_with_one_refresh(pool: Pg
     membership_rejected(github, None).await;
     // One proactive refresh; the 401 that follows must not cause a second.
     mock_refresh(github, "ghr_test_refresh", "ghr_after_expiry", 1).await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
     age_user(
         &pool,
         user_id,
@@ -701,7 +707,7 @@ async fn very_stale_owner_with_hanging_github_gets_no_admin(pool: PgPool) {
         .with_priority(1)
         .mount(github)
         .await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     age_user(
         &pool,
         user_id,
@@ -731,7 +737,7 @@ async fn rotated_pair_survives_a_failed_verdict_write(pool: PgPool) {
     // An Ok verdict writes last_ok_check_at, and the trigger below fails that write.
     mock_github_user(github, "mona", 2, "member").await;
     mock_refresh(github, "ghr_test_refresh", "ghr_rotated", 1).await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
     sqlx::query(
         "CREATE FUNCTION fail_verdict_write() RETURNS trigger LANGUAGE plpgsql AS \
          $$ BEGIN RAISE EXCEPTION 'simulated verdict write failure'; END $$",
@@ -772,8 +778,20 @@ async fn rotated_pair_survives_a_failed_verdict_write(pool: PgPool) {
 
 #[sqlx::test]
 async fn restart_without_github_config_refuses_github_users(pool: PgPool) {
-    let (_, owner_cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
-    let (member_id, member_cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, owner_cookie) = insert_github_user_with_authority(
+        &pool,
+        Some("http://mock|http://mock|id|acme"),
+        "octo",
+        Role::Owner,
+    )
+    .await;
+    let (member_id, member_cookie) = insert_github_user_with_authority(
+        &pool,
+        Some("http://mock|http://mock|id|acme"),
+        "mona",
+        Role::Member,
+    )
+    .await;
     let token = token_for(&pool, Some(member_id), &[Scope::Read]).await;
 
     // The same database, restarted with admin_password and no [github].
@@ -866,7 +884,7 @@ async fn listed_names(app: &TestApp, cookie: &str) -> Vec<String> {
 #[sqlx::test]
 async fn member_cannot_create_publish_token(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (_, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, cookie) = insert_github_user(&app, "mona", Role::Member).await;
 
     let (status, body) = call(
         &app,
@@ -891,7 +909,7 @@ async fn member_cannot_create_publish_token(pool: PgPool) {
 #[sqlx::test]
 async fn member_creates_read_token(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
 
     let (id, secret) = create_as(&app, &cookie, "ci", &["read"]).await;
     assert_eq!(
@@ -925,8 +943,8 @@ async fn member_creates_read_token(pool: PgPool) {
 #[sqlx::test]
 async fn member_lists_only_own_tokens(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
-    let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, owner) = insert_github_user(&app, "octo", Role::Owner).await;
+    let (_, member) = insert_github_user(&app, "mona", Role::Member).await;
     create_as(&app, &owner, "octo-ci", &["read", "publish"]).await;
     create_as(&app, &member, "mona-ci", &["read"]).await;
     let (_, admin) = call(
@@ -953,8 +971,8 @@ async fn member_lists_only_own_tokens(pool: PgPool) {
 #[sqlx::test]
 async fn member_cannot_revoke_others(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
-    let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, owner) = insert_github_user(&app, "octo", Role::Owner).await;
+    let (_, member) = insert_github_user(&app, "mona", Role::Member).await;
     let (owners_id, owners_secret) = create_as(&app, &owner, "octo-ci", &["read"]).await;
     let (own_id, own_secret) = create_as(&app, &member, "mona-ci", &["read"]).await;
 
@@ -994,7 +1012,7 @@ async fn token_capped_by_creator_role(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     let github = gh(&app);
     mock_github_user(github, "octo", 1, "admin").await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     let (_, token) = create_as(&app, &cookie, "ci", &["read", "publish"]).await;
     assert!(
         publish(&app, "private", "demo", "0.1.0", "[]", &token)
@@ -1030,7 +1048,7 @@ async fn token_capped_by_creator_role(pool: PgPool) {
 async fn token_of_removed_creator_forbidden(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     mock_github_user(gh(&app), "mona", 2, "none").await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
     let (_, token) = create_as(&app, &cookie, "ci", &["read"]).await;
     age_user(
         &pool,
@@ -1049,8 +1067,8 @@ async fn token_of_removed_creator_forbidden(pool: PgPool) {
 #[sqlx::test]
 async fn token_info_shows_creator(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
-    let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, owner) = insert_github_user(&app, "octo", Role::Owner).await;
+    let (_, member) = insert_github_user(&app, "mona", Role::Member).await;
     create_as(&app, &owner, "octo-ci", &["read"]).await;
     let (_, created) = call(
         &app,
@@ -1098,7 +1116,7 @@ async fn token_made_by_token_keeps_creator(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     let github = gh(&app);
     mock_github_user(github, "octo", 1, "admin").await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     let (_, minter) = create_as(&app, &cookie, "minter", &["admin"]).await;
     let (_, reader) = create_as(&app, &cookie, "reader", &["read"]).await;
 
@@ -1147,7 +1165,7 @@ async fn grace_above_24h_caps_elevated_access_at_24h(pool: PgPool) {
     })
     .await;
     github_down(gh(&app)).await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     let token = token_for(&pool, Some(user_id), &[Scope::Read, Scope::Publish]).await;
     age_user(
         &pool,
@@ -1192,7 +1210,7 @@ async fn check_interval_above_24h_still_checks_after_24h(pool: PgPool) {
     .await;
     let github = gh(&app);
     mock_github_user(github, "octo", 1, "member").await;
-    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
     let token = token_for(&pool, Some(user_id), &[Scope::Read, Scope::Publish]).await;
     age_user(
         &pool,
@@ -1335,5 +1353,112 @@ async fn delayed_loss_check_does_not_delete_newer_valid_session(pool: PgPool) {
         status_with_cookie(&app, &new_cookie, ME).await,
         StatusCode::OK,
         "fresh valid session must survive the delayed loss verdict"
+    );
+}
+
+#[sqlx::test]
+async fn incomplete_github_block_disables_github_auth_and_cached_access(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let cookie = github_login(&app, "octo").await;
+    let (_, token) = create_as(&app, &cookie, "ci", &["read", "admin"]).await;
+
+    // Restart with password fallback and an all-empty [github] block.
+    let restarted = spawn_with(pool, |cfg| {
+        cfg.admin_password = Some("test-pass".into());
+        cfg.github = Some(GithubConfig {
+            client_id: String::new(),
+            client_secret: String::new(),
+            org: String::new(),
+            role_check_interval_secs: 3600,
+            outage_grace_secs: 86400,
+            web_url: Url::parse("https://github.com").expect("url"),
+            api_url: Url::parse("https://api.github.com").expect("url"),
+        });
+    })
+    .await;
+
+    let methods: AuthMethods = reqwest::get(format!("{}/api/v1/auth/methods", restarted.base))
+        .await
+        .expect("methods request")
+        .json()
+        .await
+        .expect("methods body");
+    assert_eq!(
+        methods,
+        AuthMethods {
+            github: false,
+            password: true,
+        },
+        "incomplete [github] block must not advertise GitHub sign-in"
+    );
+    assert_eq!(
+        status_with_cookie(&restarted, &cookie, ME).await,
+        StatusCode::UNAUTHORIZED,
+        "stored GitHub session must not work when [github] is incomplete"
+    );
+    assert_eq!(
+        status_with_token(&restarted, &token, REPOS).await,
+        StatusCode::FORBIDDEN,
+        "stored GitHub token must not keep cached role when [github] is incomplete"
+    );
+}
+
+#[sqlx::test]
+async fn org_change_requires_confirmation_and_refuses_old_grant_during_outage(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let cookie = github_login(&app, "octo").await;
+    let (_, token) = create_as(&app, &cookie, "ci", &["read", "admin"]).await;
+
+    // Restart with a different org while GitHub is unreachable (500).
+    let mock_other = MockServer::start().await;
+    mock_github_user(&mock_other, "octo", 1, "member").await;
+    github_down(&mock_other).await;
+    let mock_other_url = Url::parse(&mock_other.uri()).expect("mock URL");
+    let outage_restarted = spawn_with(pool.clone(), |cfg| {
+        cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
+        cfg.github = Some(test_github_config("other-org", &mock_other_url));
+    })
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&outage_restarted, &cookie, REPOS).await,
+        StatusCode::UNAUTHORIZED,
+        "cached role from previous org must not be served during outage before new org confirms"
+    );
+    assert_eq!(
+        status_with_token(&outage_restarted, &token, REPOS).await,
+        StatusCode::FORBIDDEN,
+        "token from previous org must not keep read during outage before new org confirms"
+    );
+
+    // Once the new org answers (octo is only a member in other-org), role is updated to member.
+    let mock_ok = MockServer::start().await;
+    mock_github_user(&mock_ok, "octo", 1, "member").await;
+    let mock_ok_url = Url::parse(&mock_ok.uri()).expect("mock URL");
+    let confirmed_restarted = spawn_with(pool, |cfg| {
+        cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
+        cfg.github = Some(test_github_config("other-org", &mock_ok_url));
+    })
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&confirmed_restarted, &cookie, REPOS).await,
+        StatusCode::OK,
+        "member confirmed in new org can read"
+    );
+    assert_eq!(
+        status_with_cookie(&confirmed_restarted, &cookie, AUDIT).await,
+        StatusCode::FORBIDDEN,
+        "owner grant from old org must not survive org change"
+    );
+    assert_eq!(
+        status_with_token(&confirmed_restarted, &token, AUDIT).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status_with_token(&confirmed_restarted, &token, REPOS).await,
+        StatusCode::OK
     );
 }

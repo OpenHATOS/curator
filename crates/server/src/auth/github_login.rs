@@ -143,13 +143,15 @@ pub async fn callback(
     headers: HeaderMap,
     Query(params): Query<CallbackParams>,
 ) -> Result<Response, AppError> {
-    let (Some(github), Some(sealer), Some(org)) = (
+    let (Some(github), Some(sealer), Some(cfg)) = (
         state.github.as_ref(),
         state.sealer.as_deref(),
-        state.config.github.as_ref().map(|cfg| cfg.org.as_str()),
+        state.config.enabled_github(),
     ) else {
         return Err(AppError::NotFound(NOT_CONFIGURED.into()));
     };
+    let org = cfg.org.as_str();
+    let authority = cfg.authority();
     let (Some(attempt), Some(code), Some(returned_state)) = (
         session::named_cookie(&headers, LOGIN_COOKIE),
         params.code,
@@ -256,9 +258,10 @@ pub async fn callback(
             refresh_token_enc: sealer.seal(&tokens.refresh_token),
             refresh_expires_at: tokens.refresh_expires_at,
         };
-        let user_id = users::upsert_in(&mut tx, user.id, &user.login, role, &stored)
-            .await
-            .map_err(AppError::Internal)?;
+        let user_id =
+            users::upsert_in(&mut tx, user.id, &user.login, role, &stored, Some(&authority))
+                .await
+                .map_err(AppError::Internal)?;
         tx.commit().await.map_err(internal)?;
         return sign_in(&state, &headers, user_id, &user, role, &next).await;
     }

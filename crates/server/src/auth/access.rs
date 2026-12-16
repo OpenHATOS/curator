@@ -78,9 +78,10 @@ impl EffectiveRole {
 pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, AppError> {
     // Without GitHub configured no check can run, so GitHub users have no
     // access (ruling R11).
-    let (Some(_), Some(cfg)) = (state.github.as_ref(), state.config.github.as_ref()) else {
+    let (Some(_), Some(cfg)) = (state.github.as_ref(), state.config.enabled_github()) else {
         return Ok(EffectiveRole::None);
     };
+    let authority = cfg.authority();
     let interval = secs(cfg.role_check_interval_secs).min(VERY_STALE);
     let grace = secs(cfg.outage_grace_secs).min(VERY_STALE);
     let mut row = load(state, user_id).await?;
@@ -88,22 +89,31 @@ pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, 
     let now = Utc::now();
     if let Some(stored) = row.as_ref()
         && stored.role != "none"
-        && stored.role_checked_at <= now - interval
     {
-        let very_stale = stored.role_checked_at <= now - VERY_STALE;
-        let elevated_lapsed = stored.role == "owner" && stored.last_ok_check_at <= now - grace;
-        if very_stale || elevated_lapsed {
-            wait_for_check(state, user_id).await;
-            row = load(state, user_id).await?;
-            // Still a day old after the wait: the role cannot be confirmed.
-            unconfirmed = row
-                .as_ref()
-                .is_some_and(|r| r.role_checked_at <= Utc::now() - VERY_STALE);
-        } else {
-            spawn_check(state, user_id);
+        let authority_matches = stored.role_authority.as_deref() == Some(authority.as_str());
+        if !authority_matches || stored.role_checked_at <= now - interval {
+            let very_stale = stored.role_checked_at <= now - VERY_STALE;
+            let elevated_lapsed =
+                stored.role == "owner" && stored.last_ok_check_at <= now - grace;
+            if !authority_matches || very_stale || elevated_lapsed {
+                wait_for_check(state, user_id).await;
+                row = load(state, user_id).await?;
+                // Still a day old after the wait: the role cannot be confirmed.
+                unconfirmed = row
+                    .as_ref()
+                    .is_some_and(|r| r.role_checked_at <= Utc::now() - VERY_STALE);
+            } else {
+                spawn_check(state, user_id);
+            }
         }
     }
-    Ok(classify(row.as_ref(), Utc::now(), grace, unconfirmed))
+    Ok(classify(
+        row.as_ref(),
+        Utc::now(),
+        grace,
+        unconfirmed,
+        &authority,
+    ))
 }
 
 /// The principal of a GitHub session: its scopes are the user's current ones.
@@ -183,16 +193,18 @@ async fn load(state: &AppState, user_id: i64) -> Result<Option<UserRow>, AppErro
         .map_err(AppError::Internal)
 }
 
-/// The role as stored, with the outage rule applied. An owner is read-only
-/// once elevated access has lapsed: no successful check within `grace`, or a
-/// role that a wait could not confirm (`unconfirmed`).
+/// The role as stored, with the authority check and outage rule applied. An
+/// unconfirmed authority or org change grants nothing; an owner is read-only
+/// once elevated access has lapsed.
 fn classify(
     row: Option<&UserRow>,
     now: DateTime<Utc>,
     grace: TimeDelta,
     unconfirmed: bool,
+    authority: &str,
 ) -> EffectiveRole {
     match row {
+        Some(row) if row.role_authority.as_deref() != Some(authority) => EffectiveRole::None,
         Some(row) if row.role == "owner" => {
             if unconfirmed || row.last_ok_check_at <= now - grace {
                 EffectiveRole::ReadOnlyDuringOutage
@@ -280,13 +292,14 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
     let (Some(github), Some(sealer), Some(cfg)) = (
         state.github.as_ref(),
         state.sealer.as_deref(),
-        state.config.github.as_ref(),
+        state.config.enabled_github(),
     ) else {
         return Ok(());
     };
+    let authority = cfg.authority();
     let interval = secs(cfg.role_check_interval_secs).min(VERY_STALE);
     let (mut access, refreshed, mut observed_version) =
-        match rotate(state, github, sealer, user_id, interval, false, None).await? {
+        match rotate(state, github, sealer, user_id, &authority, interval, false, None).await? {
             Rotation::Token {
                 access,
                 refreshed,
@@ -302,6 +315,7 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
             github,
             sealer,
             user_id,
+            &authority,
             interval,
             true,
             Some(observed_version),
@@ -332,7 +346,7 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
     let mut tx = state.pool.begin().await?;
     if let Some(row) = users::get_locked(&mut tx, user_id).await? {
         if row.auth_version == observed_version {
-            write_verdict(&mut tx, user_id, verdict, Utc::now(), interval).await?;
+            write_verdict(&mut tx, user_id, verdict, Utc::now(), interval, &authority).await?;
         } else {
             tracing::debug!(
                 user_id,
@@ -350,11 +364,13 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
 /// (always, when `force` is set), and commits before returning. A refusal or
 /// an unreadable token ends the check here, and its verdict is written in the
 /// same transaction.
+#[allow(clippy::too_many_arguments)]
 async fn rotate(
     state: &AppState,
     github: &Client,
     sealer: &Sealer,
     user_id: i64,
+    authority: &str,
     interval: TimeDelta,
     force: bool,
     expected_version: Option<i64>,
@@ -368,7 +384,9 @@ async fn rotate(
     }
     let now = Utc::now();
     // Another round may have checked this user while this one waited.
-    if row.role == "none" || (!force && row.role_checked_at > now - interval) {
+    let authority_matches = row.role_authority.as_deref() == Some(authority);
+    if row.role == "none" || (!force && authority_matches && row.role_checked_at > now - interval)
+    {
         return Ok(Rotation::Skip);
     }
     let due = force || row.access_expires_at <= now + REFRESH_MARGIN;
@@ -380,7 +398,7 @@ async fn rotate(
     let access = match outcome {
         Ok(token) => token,
         Err(verdict) => {
-            write_verdict(&mut tx, user_id, verdict, now, interval).await?;
+            write_verdict(&mut tx, user_id, verdict, now, interval, authority).await?;
             tx.commit().await?;
             return Ok(Rotation::Ended);
         }
@@ -402,9 +420,10 @@ async fn write_verdict(
     verdict: Verdict,
     now: DateTime<Utc>,
     interval: TimeDelta,
+    authority: &str,
 ) -> Result<()> {
     match verdict {
-        Verdict::Role(role) => users::set_role(conn, user_id, role).await?,
+        Verdict::Role(role) => users::set_role(conn, user_id, role, authority).await?,
         Verdict::Lost { action, reason } => {
             users::lose_access_in(conn, user_id, action, &reason).await?;
         }

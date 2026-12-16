@@ -77,6 +77,26 @@ impl fmt::Debug for GithubConfig {
 }
 
 impl GithubConfig {
+    /// Whether all three login keys (`client_id`, `client_secret`, `org`) are set.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        !self.client_id.is_empty() && !self.client_secret.is_empty() && !self.org.is_empty()
+    }
+
+    /// Canonical identifier of the configured GitHub authority and org. Cached
+    /// memberships are bound to this value so changing org or endpoints forces
+    /// re-confirmation before any old grant is served.
+    #[must_use]
+    pub fn authority(&self) -> String {
+        format!(
+            "{}|{}|{}|{}",
+            self.api_url.as_str().trim_end_matches('/'),
+            self.web_url.as_str().trim_end_matches('/'),
+            self.client_id,
+            self.org.to_ascii_lowercase(),
+        )
+    }
+
     /// The login keys that are still empty, in the order the docs list them.
     fn missing_keys(&self) -> Vec<&'static str> {
         [
@@ -184,6 +204,14 @@ impl Config {
             .extract()?)
     }
 
+    /// The active `[github]` configuration, only when all three login keys are set.
+    /// Shared as the single definition of GitHub sign-in being enabled across
+    /// validation, method discovery and authorization.
+    #[must_use]
+    pub fn enabled_github(&self) -> Option<&GithubConfig> {
+        self.github.as_ref().filter(|github| github.is_complete())
+    }
+
     /// Check that the server has a way to sign in: `admin_password`, or the
     /// full `[github]` login. A partly written `[github]` section is an error
     /// even when `admin_password` is set.
@@ -197,7 +225,7 @@ impl Config {
             .github
             .as_ref()
             .map_or_else(Vec::new, GithubConfig::missing_keys);
-        let github_complete = self.github.is_some() && github_missing.is_empty();
+        let github_complete = self.enabled_github().is_some();
         // Some login keys set, but not all: an error even with a password.
         if !github_missing.is_empty() && github_missing.len() < GITHUB_LOGIN_KEYS {
             anyhow::bail!(
@@ -318,5 +346,25 @@ mod tests {
         let message = validation_error(&config);
         assert!(message.contains("client_id"), "{message}");
         assert!(message.contains("org"), "{message}");
+    }
+
+    #[test]
+    fn enabled_github_requires_all_three_login_keys() {
+        let mut cfg = config("postgres://localhost/curator", Some("pw"));
+        cfg.github = Some(github("", "", ""));
+        cfg.validate()
+            .expect("all-empty [github] with password fallback validates");
+        assert!(cfg.enabled_github().is_none());
+
+        cfg.github = Some(github("Iv1.public", "secret", "Acme"));
+        assert!(cfg.enabled_github().is_some());
+        assert_eq!(
+            github("Iv1.public", "secret", "Acme").authority(),
+            github("Iv1.public", "secret", "acme").authority()
+        );
+        assert_ne!(
+            github("Iv1.public", "secret", "acme").authority(),
+            github("Iv1.public", "secret", "other").authority()
+        );
     }
 }

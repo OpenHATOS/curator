@@ -73,7 +73,7 @@ async fn seed_crate(app: &TestApp) {
 async fn member_session_reads_admin_get_routes(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     seed_crate(&app).await;
-    let (_, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, cookie) = insert_github_user(&app, "mona", Role::Member).await;
 
     for path in [
         "/api/v1/admin/repos",
@@ -91,7 +91,7 @@ async fn member_session_reads_admin_get_routes(pool: PgPool) {
 #[sqlx::test]
 async fn member_session_forbidden_on_writes_audit_settings(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (_, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, cookie) = insert_github_user(&app, "mona", Role::Member).await;
 
     let (status, _) = send_as(
         &app,
@@ -133,7 +133,7 @@ async fn member_session_forbidden_on_writes_audit_settings(pool: PgPool) {
 #[sqlx::test]
 async fn owner_session_has_admin(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (_, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
 
     let (status, _) = get_as(&app, &cookie, "/api/v1/admin/audit").await;
     assert_eq!(status, StatusCode::OK, "audit");
@@ -161,7 +161,7 @@ async fn me_reports_role_and_kind(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
     let client = reqwest::Client::new();
 
-    let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, owner) = insert_github_user(&app, "octo", Role::Owner).await;
     let me = as_me(get_as(&app, &owner, ME).await.1);
     assert_eq!(
         (me.username.as_str(), me.role.as_str(), me.kind.as_str()),
@@ -169,7 +169,7 @@ async fn me_reports_role_and_kind(pool: PgPool) {
         "github owner shows the bare login"
     );
 
-    let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, member) = insert_github_user(&app, "mona", Role::Member).await;
     let me = as_me(get_as(&app, &member, ME).await.1);
     assert_eq!(
         (me.username.as_str(), me.role.as_str(), me.kind.as_str()),
@@ -308,8 +308,8 @@ async fn migration_keeps_password_admin_tokens(pool: PgPool) {
 #[sqlx::test]
 async fn lose_access_drops_role_sessions_and_audits(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
-    let (_, other) = insert_github_user(&pool, "other", Role::Member).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Member).await;
+    let (_, other) = insert_github_user(&app, "other", Role::Member).await;
 
     users::lose_access(&pool, user_id, "auth.role_lost", "membership removed")
         .await
@@ -333,7 +333,7 @@ async fn lose_access_drops_role_sessions_and_audits(pool: PgPool) {
 #[sqlx::test]
 async fn role_none_user_gets_no_principal(pool: PgPool) {
     let app = spawn(pool.clone()).await;
-    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Owner).await;
+    let (user_id, cookie) = insert_github_user(&app, "mona", Role::Owner).await;
     // A session made after the role was dropped must still get nothing.
     sqlx::query("UPDATE users SET role = 'none' WHERE id = $1")
         .bind(user_id)
@@ -357,7 +357,7 @@ async fn sealed_tokens_are_stored_not_plaintext(pool: PgPool) {
         refresh_token_enc: sealer.seal("ghr_plain_refresh"),
         refresh_expires_at: chrono::Utc::now() + chrono::Duration::days(180),
     };
-    let id = users::upsert(&pool, 42, "mona", Role::Member, &pair)
+    let id = users::upsert(&pool, 42, "mona", Role::Member, &pair, Some("auth"))
         .await
         .unwrap();
     let stored: (String, String) =
@@ -370,7 +370,7 @@ async fn sealed_tokens_are_stored_not_plaintext(pool: PgPool) {
     assert!(!stored.1.contains("ghr_plain_refresh"));
 
     // A second sign-in with the same GitHub id updates the same row.
-    let again = users::upsert(&pool, 42, "mona-renamed", Role::Owner, &pair)
+    let again = users::upsert(&pool, 42, "mona-renamed", Role::Owner, &pair, Some("auth"))
         .await
         .unwrap();
     assert_eq!(again, id);
@@ -427,8 +427,8 @@ async fn password_session_refused_when_password_disabled(pool: PgPool) {
 
 #[sqlx::test]
 async fn sessions_need_exactly_one_principal(pool: PgPool) {
-    let _app = spawn(pool.clone()).await;
-    let (user_id, _) = insert_github_user(&pool, "mona", Role::Member).await;
+    let app = spawn(pool.clone()).await;
+    let (user_id, _) = insert_github_user(&app, "mona", Role::Member).await;
     let admin_id: i64 = sqlx::query_scalar("SELECT id FROM admin_user WHERE username = 'admin'")
         .fetch_one(&pool)
         .await

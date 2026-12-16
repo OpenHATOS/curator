@@ -83,9 +83,10 @@ pub async fn upsert(
     login: &str,
     role: Role,
     pair: &SealedPair,
+    authority: Option<&str>,
 ) -> Result<i64> {
     let mut tx = pool.begin().await?;
-    let id = upsert_in(&mut tx, github_id, login, role, pair).await?;
+    let id = upsert_in(&mut tx, github_id, login, role, pair, authority).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -102,12 +103,13 @@ pub async fn upsert_in(
     login: &str,
     role: Role,
     pair: &SealedPair,
+    authority: Option<&str>,
 ) -> Result<i64> {
     let id = sqlx::query_scalar(
         "INSERT INTO users (github_id, login, role, role_checked_at, last_ok_check_at, \
              access_token_enc, access_token_expires_at, refresh_token_enc, \
-             refresh_token_expires_at, last_login_at, auth_version) \
-         VALUES ($1, $2, $3, now(), now(), $4, $5, $6, $7, now(), 1) \
+             refresh_token_expires_at, last_login_at, auth_version, role_authority) \
+         VALUES ($1, $2, $3, now(), now(), $4, $5, $6, $7, now(), 1, $8) \
          ON CONFLICT (github_id) DO UPDATE SET \
              login = EXCLUDED.login, \
              role = EXCLUDED.role, \
@@ -118,7 +120,8 @@ pub async fn upsert_in(
              refresh_token_enc = EXCLUDED.refresh_token_enc, \
              refresh_token_expires_at = EXCLUDED.refresh_token_expires_at, \
              last_login_at = now(), \
-             auth_version = users.auth_version + 1 \
+             auth_version = users.auth_version + 1, \
+             role_authority = EXCLUDED.role_authority \
          RETURNING id",
     )
     .bind(github_id)
@@ -128,6 +131,7 @@ pub async fn upsert_in(
     .bind(pair.access_expires_at)
     .bind(&pair.refresh_token_enc)
     .bind(pair.refresh_expires_at)
+    .bind(authority)
     .fetch_one(conn)
     .await?;
     Ok(id)
@@ -209,14 +213,20 @@ pub async fn get_locked_by_github_id(
 /// # Errors
 ///
 /// Returns an error if the update fails.
-pub async fn set_role(conn: &mut PgConnection, id: i64, role: Role) -> Result<()> {
+pub async fn set_role(
+    conn: &mut PgConnection,
+    id: i64,
+    role: Role,
+    authority: &str,
+) -> Result<()> {
     sqlx::query(
         "UPDATE users SET role = $2, role_checked_at = now(), last_ok_check_at = now(), \
-             auth_version = auth_version + 1 \
+             auth_version = auth_version + 1, role_authority = $3 \
          WHERE id = $1",
     )
     .bind(id)
     .bind(role.as_str())
+    .bind(authority)
     .execute(conn)
     .await?;
     Ok(())

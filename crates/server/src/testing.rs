@@ -47,6 +47,8 @@ pub struct TestApp {
     /// The mock standing in for GitHub, when the app was made with
     /// [`spawn_with_github`].
     pub github: Option<MockServer>,
+    /// Canonical authority string of the configured GitHub App, if enabled.
+    pub github_authority: Option<String>,
 }
 
 impl Drop for TestApp {
@@ -146,6 +148,7 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         .await
         .expect("admin token");
 
+    let github_authority = config.enabled_github().map(GithubConfig::authority);
     let state = AppState::new(pool.clone(), config).expect("app state");
     tokio::spawn(axum::serve(listener, build_router(state)).into_future());
 
@@ -156,6 +159,7 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         data_dir,
         upstream,
         github: None,
+        github_authority,
     }
 }
 
@@ -406,10 +410,20 @@ pub async fn github_login(app: &TestApp, login: &str) -> String {
 /// stored test tokens open in the server.
 pub const TEST_CLIENT_SECRET: &str = "test-secret";
 
-/// Creates a GitHub user with `role` and a live session, without calling
-/// GitHub. Returns the user id and the session cookie value. Send it as
-/// `Cookie: curator_session=<value>`.
-pub async fn insert_github_user(pool: &PgPool, login: &str, role: Role) -> (i64, String) {
+/// Creates a GitHub user with `role` and a live session bound to `app`'s
+/// GitHub authority, without calling GitHub. Returns the user id and the
+/// session cookie value. Send it as `Cookie: curator_session=<value>`.
+pub async fn insert_github_user(app: &TestApp, login: &str, role: Role) -> (i64, String) {
+    insert_github_user_with_authority(&app.pool, app.github_authority.as_deref(), login, role).await
+}
+
+/// Creates a GitHub user with an explicit `authority` string.
+pub async fn insert_github_user_with_authority(
+    pool: &PgPool,
+    authority: Option<&str>,
+    login: &str,
+    role: Role,
+) -> (i64, String) {
     let sealer = Sealer::new(TEST_CLIENT_SECRET);
     let now = Utc::now();
     let pair = SealedPair {
@@ -419,7 +433,7 @@ pub async fn insert_github_user(pool: &PgPool, login: &str, role: Role) -> (i64,
         refresh_expires_at: now + ChronoDuration::days(180),
     };
     let github_id = i64::from(rand::random::<u32>());
-    let user_id = users::upsert(pool, github_id, login, role, &pair)
+    let user_id = users::upsert(pool, github_id, login, role, &pair, authority)
         .await
         .expect("user row");
     let cookie = session::create_for_user(pool, user_id)
