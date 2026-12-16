@@ -16,11 +16,10 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use super::{Role, session, users};
-use crate::github::crypto::Sealer;
 use crate::{
     audit,
     error::AppError,
-    github::{self, Answer, GithubUser, OrgRole, SSO_REASON, TokenPair},
+    github::{self, Answer, GithubUser, OrgRole, SSO_REASON},
     settings,
     state::AppState,
 };
@@ -201,29 +200,81 @@ pub async fn callback(
         }
     };
 
-    let role = match github.membership(&tokens.access_token).await {
-        Answer::Ok(OrgRole::Owner) => Role::Owner,
-        Answer::Ok(OrgRole::Member) => Role::Member,
-        Answer::Unreachable(reason) => return Ok(unreachable(&reason)),
-        Answer::Unauthorized(reason) => {
-            tracing::warn!(%reason, "GitHub refused the new access token");
-            return Ok(page(StatusCode::FORBIDDEN, TOKEN_REFUSED));
+    // Observe membership against the row's current auth_version and commit
+    // under the row lock only if no newer decision landed meanwhile.
+    for _ in 0..3 {
+        let pre_version = users::auth_version_by_github_id(&state.pool, user.id)
+            .await
+            .map_err(AppError::Internal)?;
+        let answer = github.membership(&tokens.access_token).await;
+        let role = match &answer {
+            Answer::Ok(OrgRole::Owner) => Some(Role::Owner),
+            Answer::Ok(OrgRole::Member) => Some(Role::Member),
+            Answer::Unreachable(reason) => return Ok(unreachable(reason)),
+            Answer::Unauthorized(reason) => {
+                tracing::warn!(%reason, "GitHub refused the new access token");
+                return Ok(page(StatusCode::FORBIDDEN, TOKEN_REFUSED));
+            }
+            Answer::Lost(_) => None,
+        };
+
+        let mut tx = state.pool.begin().await.map_err(internal)?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(user.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let existing = users::get_locked_by_github_id(&mut tx, user.id)
+            .await
+            .map_err(AppError::Internal)?;
+        if existing.as_ref().map(|row| row.auth_version) != pre_version {
+            continue;
         }
-        Answer::Lost(reason) => {
+
+        if let Answer::Lost(reason) = answer {
             let sso = reason == SSO_REASON;
-            deny(&state, &user.login, sso).await?;
+            if let Some(existing) = existing {
+                if existing.role == "none" {
+                    users::bump_auth_version_and_clear_sessions(&mut tx, existing.id)
+                        .await
+                        .map_err(AppError::Internal)?;
+                } else {
+                    users::lose_access_in(&mut tx, existing.id, "auth.role_lost", &reason)
+                        .await
+                        .map_err(AppError::Internal)?;
+                }
+            }
+            deny_in(&mut tx, &user.login, sso).await?;
+            tx.commit().await.map_err(internal)?;
             return Ok(refused(&user.login, org, sso));
         }
-    };
 
-    sign_in(&state, &headers, sealer, &user, role, &tokens, &next).await
+        let role = role.expect("non-Lost answers returned or mapped above");
+        let stored = users::SealedPair {
+            access_token_enc: sealer.seal(&tokens.access_token),
+            access_expires_at: tokens.access_expires_at,
+            refresh_token_enc: sealer.seal(&tokens.refresh_token),
+            refresh_expires_at: tokens.refresh_expires_at,
+        };
+        let user_id = users::upsert_in(&mut tx, user.id, &user.login, role, &stored)
+            .await
+            .map_err(AppError::Internal)?;
+        tx.commit().await.map_err(internal)?;
+        return sign_in(&state, &headers, user_id, &user, role, &next).await;
+    }
+
+    Ok(unreachable("membership changed concurrently during sign-in"))
 }
 
-/// Audits a refused sign-in. Nothing is stored for the account.
-async fn deny(state: &AppState, login: &str, sso: bool) -> Result<(), AppError> {
+/// Audits a refused sign-in inside the caller's transaction.
+async fn deny_in(
+    conn: &mut sqlx::PgConnection,
+    login: &str,
+    sso: bool,
+) -> Result<(), AppError> {
     let reason = if sso { "sso_required" } else { "not_member" };
     audit::record(
-        &state.pool,
+        conn,
         &format!("github:{login}"),
         "auth.denied",
         login,
@@ -233,27 +284,17 @@ async fn deny(state: &AppState, login: &str, sso: bool) -> Result<(), AppError> 
     .map_err(AppError::Internal)
 }
 
-/// Stores the user with sealed tokens, starts a session and audits the login.
+/// Starts a session and audits the login after the user row has been stored.
 /// The response is the page that sets the session cookie and clears the
 /// attempt cookie.
 async fn sign_in(
     state: &AppState,
     headers: &HeaderMap,
-    sealer: &Sealer,
+    user_id: i64,
     user: &GithubUser,
     role: Role,
-    tokens: &TokenPair,
     next: &str,
 ) -> Result<Response, AppError> {
-    let stored = users::SealedPair {
-        access_token_enc: sealer.seal(&tokens.access_token),
-        access_expires_at: tokens.access_expires_at,
-        refresh_token_enc: sealer.seal(&tokens.refresh_token),
-        refresh_expires_at: tokens.refresh_expires_at,
-    };
-    let user_id = users::upsert(&state.pool, user.id, &user.login, role, &stored)
-        .await
-        .map_err(AppError::Internal)?;
     let session_cookie = session::create_for_user(&state.pool, user_id)
         .await
         .map_err(AppError::Internal)?;

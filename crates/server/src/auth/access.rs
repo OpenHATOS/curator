@@ -263,14 +263,19 @@ enum Rotation {
     /// The check ended here, and its verdict is already written.
     Ended,
     /// An access token to check with. `refreshed` is true when this check
-    /// rotated the pair.
-    Token { access: String, refreshed: bool },
+    /// rotated the pair. `auth_version` is the row's version when observed.
+    Token {
+        access: String,
+        refreshed: bool,
+        auth_version: i64,
+    },
 }
 
 /// One check of a user. Each GitHub token pair is committed as soon as GitHub
 /// returns it, so a later failure cannot lose the rotated refresh token. The
-/// verdict is written afterwards in its own transaction. Single-flight keeps
-/// two rounds for one user from running at once.
+/// verdict is written afterwards in its own transaction, provided `auth_version`
+/// has not been bumped by a newer sign-in. Single-flight keeps two rounds for
+/// one user from running at once.
 async fn round(state: &AppState, user_id: i64) -> Result<()> {
     let (Some(github), Some(sealer), Some(cfg)) = (
         state.github.as_ref(),
@@ -280,17 +285,36 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
         return Ok(());
     };
     let interval = secs(cfg.role_check_interval_secs).min(VERY_STALE);
-    let (mut access, refreshed) =
-        match rotate(state, github, sealer, user_id, interval, false).await? {
-            Rotation::Token { access, refreshed } => (access, refreshed),
+    let (mut access, refreshed, mut observed_version) =
+        match rotate(state, github, sealer, user_id, interval, false, None).await? {
+            Rotation::Token {
+                access,
+                refreshed,
+                auth_version,
+            } => (access, refreshed, auth_version),
             Rotation::Skip | Rotation::Ended => return Ok(()),
         };
 
     let mut answer = github.membership(&access).await;
     if matches!(answer, Answer::Unauthorized(_)) && !refreshed {
-        match rotate(state, github, sealer, user_id, interval, true).await? {
-            Rotation::Token { access: fresh, .. } => {
+        match rotate(
+            state,
+            github,
+            sealer,
+            user_id,
+            interval,
+            true,
+            Some(observed_version),
+        )
+        .await?
+        {
+            Rotation::Token {
+                access: fresh,
+                auth_version,
+                ..
+            } => {
                 access = fresh;
+                observed_version = auth_version;
                 answer = github.membership(&access).await;
             }
             Rotation::Skip | Rotation::Ended => return Ok(()),
@@ -303,10 +327,20 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
         Answer::Unreachable(reason) => Verdict::Unreachable(reason),
     };
 
-    // Transaction B: the verdict.
+    // Transaction B: the verdict. A newer sign-in bumps `auth_version`, so a
+    // delayed check discards its superseded result instead of overwriting it.
     let mut tx = state.pool.begin().await?;
-    if users::get_locked(&mut tx, user_id).await?.is_some() {
-        write_verdict(&mut tx, user_id, verdict, Utc::now(), interval).await?;
+    if let Some(row) = users::get_locked(&mut tx, user_id).await? {
+        if row.auth_version == observed_version {
+            write_verdict(&mut tx, user_id, verdict, Utc::now(), interval).await?;
+        } else {
+            tracing::debug!(
+                user_id,
+                observed_version,
+                current_version = row.auth_version,
+                "discarding superseded role check verdict"
+            );
+        }
     }
     tx.commit().await?;
     Ok(())
@@ -323,11 +357,15 @@ async fn rotate(
     user_id: i64,
     interval: TimeDelta,
     force: bool,
+    expected_version: Option<i64>,
 ) -> Result<Rotation> {
     let mut tx = state.pool.begin().await?;
     let Some(row) = users::get_locked(&mut tx, user_id).await? else {
         return Ok(Rotation::Skip);
     };
+    if expected_version.is_some_and(|version| version != row.auth_version) {
+        return Ok(Rotation::Skip);
+    }
     let now = Utc::now();
     // Another round may have checked this user while this one waited.
     if row.role == "none" || (!force && row.role_checked_at > now - interval) {
@@ -347,10 +385,12 @@ async fn rotate(
             return Ok(Rotation::Ended);
         }
     };
+    let auth_version = row.auth_version;
     tx.commit().await?;
     Ok(Rotation::Token {
         access,
         refreshed: due,
+        auth_version,
     })
 }
 

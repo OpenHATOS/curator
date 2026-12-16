@@ -47,6 +47,8 @@ pub struct UserRow {
     pub refresh_token_enc: String,
     #[sqlx(rename = "refresh_token_expires_at")]
     pub refresh_expires_at: DateTime<Utc>,
+    pub auth_version: i64,
+    pub role_authority: Option<String>,
 }
 
 impl fmt::Debug for UserRow {
@@ -62,6 +64,8 @@ impl fmt::Debug for UserRow {
             .field("access_expires_at", &self.access_expires_at)
             .field("refresh_token_enc", &"<sealed>")
             .field("refresh_expires_at", &self.refresh_expires_at)
+            .field("auth_version", &self.auth_version)
+            .field("role_authority", &self.role_authority)
             .finish()
     }
 }
@@ -80,11 +84,30 @@ pub async fn upsert(
     role: Role,
     pair: &SealedPair,
 ) -> Result<i64> {
+    let mut tx = pool.begin().await?;
+    let id = upsert_in(&mut tx, github_id, login, role, pair).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// [`upsert`] inside the caller's transaction so sign-in can check the
+/// locked `auth_version` before committing.
+///
+/// # Errors
+///
+/// Returns an error if the insert fails.
+pub async fn upsert_in(
+    conn: &mut PgConnection,
+    github_id: i64,
+    login: &str,
+    role: Role,
+    pair: &SealedPair,
+) -> Result<i64> {
     let id = sqlx::query_scalar(
         "INSERT INTO users (github_id, login, role, role_checked_at, last_ok_check_at, \
              access_token_enc, access_token_expires_at, refresh_token_enc, \
-             refresh_token_expires_at, last_login_at) \
-         VALUES ($1, $2, $3, now(), now(), $4, $5, $6, $7, now()) \
+             refresh_token_expires_at, last_login_at, auth_version) \
+         VALUES ($1, $2, $3, now(), now(), $4, $5, $6, $7, now(), 1) \
          ON CONFLICT (github_id) DO UPDATE SET \
              login = EXCLUDED.login, \
              role = EXCLUDED.role, \
@@ -94,7 +117,8 @@ pub async fn upsert(
              access_token_expires_at = EXCLUDED.access_token_expires_at, \
              refresh_token_enc = EXCLUDED.refresh_token_enc, \
              refresh_token_expires_at = EXCLUDED.refresh_token_expires_at, \
-             last_login_at = now() \
+             last_login_at = now(), \
+             auth_version = users.auth_version + 1 \
          RETURNING id",
     )
     .bind(github_id)
@@ -104,14 +128,14 @@ pub async fn upsert(
     .bind(pair.access_expires_at)
     .bind(&pair.refresh_token_enc)
     .bind(pair.refresh_expires_at)
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await?;
     Ok(id)
 }
 
 const USER_COLUMNS: &str = "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
      access_token_enc, access_token_expires_at, refresh_token_enc, \
-     refresh_token_expires_at \
+     refresh_token_expires_at, auth_version, role_authority \
      FROM users WHERE id = $1";
 
 /// The user with this id, if any.
@@ -137,10 +161,44 @@ pub async fn get_locked(conn: &mut PgConnection, id: i64) -> Result<Option<UserR
     let row = sqlx::query_as(
         "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
              access_token_enc, access_token_expires_at, refresh_token_enc, \
-             refresh_token_expires_at \
+             refresh_token_expires_at, auth_version, role_authority \
          FROM users WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row)
+}
+
+/// The current `auth_version` for `github_id`, if a row already exists.
+///
+/// # Errors
+///
+/// Returns an error if the query fails.
+pub async fn auth_version_by_github_id(pool: &PgPool, github_id: i64) -> Result<Option<i64>> {
+    let version = sqlx::query_scalar("SELECT auth_version FROM users WHERE github_id = $1")
+        .bind(github_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(version)
+}
+
+/// The user with this `github_id`, locked for the rest of the transaction.
+///
+/// # Errors
+///
+/// Returns an error if the query fails.
+pub async fn get_locked_by_github_id(
+    conn: &mut PgConnection,
+    github_id: i64,
+) -> Result<Option<UserRow>> {
+    let row = sqlx::query_as(
+        "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
+             access_token_enc, access_token_expires_at, refresh_token_enc, \
+             refresh_token_expires_at, auth_version, role_authority \
+         FROM users WHERE github_id = $1 FOR UPDATE",
+    )
+    .bind(github_id)
     .fetch_optional(conn)
     .await?;
     Ok(row)
@@ -153,13 +211,35 @@ pub async fn get_locked(conn: &mut PgConnection, id: i64) -> Result<Option<UserR
 /// Returns an error if the update fails.
 pub async fn set_role(conn: &mut PgConnection, id: i64, role: Role) -> Result<()> {
     sqlx::query(
-        "UPDATE users SET role = $2, role_checked_at = now(), last_ok_check_at = now() \
+        "UPDATE users SET role = $2, role_checked_at = now(), last_ok_check_at = now(), \
+             auth_version = auth_version + 1 \
          WHERE id = $1",
     )
     .bind(id)
     .bind(role.as_str())
     .execute(conn)
     .await?;
+    Ok(())
+}
+
+/// Bumps `auth_version` and clears any lingering sessions for a user whose
+/// role is already `none`, so any older in-flight check is discarded.
+///
+/// # Errors
+///
+/// Returns an error if any statement fails.
+pub async fn bump_auth_version_and_clear_sessions(
+    conn: &mut PgConnection,
+    id: i64,
+) -> Result<()> {
+    sqlx::query("UPDATE users SET role_checked_at = now(), auth_version = auth_version + 1 WHERE id = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -228,7 +308,8 @@ pub async fn lose_access_in(
     reason: &str,
 ) -> Result<()> {
     let login: String = sqlx::query_scalar(
-        "UPDATE users SET role = 'none', role_checked_at = now() WHERE id = $1 RETURNING login",
+        "UPDATE users SET role = 'none', role_checked_at = now(), auth_version = auth_version + 1 \
+         WHERE id = $1 RETURNING login",
     )
     .bind(id)
     .fetch_one(&mut *conn)

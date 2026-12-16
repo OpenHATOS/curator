@@ -23,7 +23,7 @@ use wiremock::{
 };
 
 use common::{
-    TEST_CLIENT_SECRET, TestApp, get_index, insert_github_user, mock_github_set_role,
+    TEST_CLIENT_SECRET, TestApp, get_index, github_login, insert_github_user, mock_github_set_role,
     mock_github_user, publish, spawn, spawn_with_github, spawn_with_github_config, token_body,
     wait_until,
 };
@@ -1217,4 +1217,123 @@ async fn check_interval_above_24h_still_checks_after_24h(pool: PgPool) {
         StatusCode::FORBIDDEN
     );
     assert_eq!(status_with_token(&app, &token, REPOS).await, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn delayed_owner_check_does_not_overwrite_newer_member_sign_in(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 1, "admin").await;
+    let old_cookie = github_login(&app, "octo").await;
+    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE github_id = 1")
+        .fetch_one(&pool)
+        .await
+        .expect("user id");
+    let before_calls = membership_calls(github).await;
+
+    // Next membership check (from background round) takes 800ms and returns admin.
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"state": "active", "role": "admin"}))
+                .set_delay(Duration::from_millis(800)),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(github)
+        .await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours'",
+    )
+    .await;
+
+    // Trigger the delayed background role check.
+    assert_eq!(me_role(&app, &old_cookie).await, "owner");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while membership_calls(github).await <= before_calls {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for membership call"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Before the delayed admin answer returns, octo is demoted and signs in fresh.
+    mock_github_set_role(github, "acme", "member").await;
+    let new_cookie = github_login(&app, "octo").await;
+    assert_eq!(role_of(&pool, user_id).await, "member");
+
+    // Let the delayed old admin check finish and attempt its verdict write.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+
+    assert_eq!(
+        role_of(&pool, user_id).await,
+        "member",
+        "delayed owner verdict must not overwrite newer member sign-in"
+    );
+    assert_eq!(me_role(&app, &new_cookie).await, "member");
+    assert_eq!(
+        status_with_cookie(&app, &new_cookie, AUDIT).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test]
+async fn delayed_loss_check_does_not_delete_newer_valid_session(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "mona", 2, "member").await;
+    let old_cookie = github_login(&app, "mona").await;
+    let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE github_id = 2")
+        .fetch_one(&pool)
+        .await
+        .expect("user id");
+    let before_calls = membership_calls(github).await;
+
+    // Next membership check (from background round) takes 800ms and returns 404.
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(ResponseTemplate::new(404).set_delay(Duration::from_millis(800)))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(github)
+        .await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours'",
+    )
+    .await;
+
+    assert_eq!(me_role(&app, &old_cookie).await, "member");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while membership_calls(github).await <= before_calls {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for membership call"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // While the old 404 is in flight, mona keeps membership and signs in fresh.
+    mock_github_set_role(github, "acme", "member").await;
+    let new_cookie = github_login(&app, "mona").await;
+    assert_eq!(role_of(&pool, user_id).await, "member");
+
+    // Let the delayed 404 verdict finish.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+
+    assert_eq!(
+        role_of(&pool, user_id).await,
+        "member",
+        "delayed loss verdict must not revoke newer sign-in"
+    );
+    assert_eq!(
+        status_with_cookie(&app, &new_cookie, ME).await,
+        StatusCode::OK,
+        "fresh valid session must survive the delayed loss verdict"
+    );
 }

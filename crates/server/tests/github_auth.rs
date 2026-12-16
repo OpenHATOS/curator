@@ -895,3 +895,50 @@ async fn rename_keeps_same_user(pool: PgPool) {
         .unwrap();
     assert_eq!(rows, vec![(first, "octo-renamed".to_owned())]);
 }
+
+#[sqlx::test]
+async fn callback_denial_revokes_existing_user_access(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let existing_cookie = github_login(&app, "octo").await;
+    let (status, created) = send_as(
+        &app,
+        &existing_cookie,
+        Method::POST,
+        "/api/v1/admin/tokens",
+        Some(json!({ "name": "ci", "scopes": ["read"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = created["token"].as_str().expect("token").to_owned();
+
+    // octo is removed from the org and tries to sign in again.
+    mock_github_user(gh(&app), "octo", 1, "none").await;
+    let (attempt, state) = start_sign_in(&app, "/").await;
+    let response = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let (status, _) = get_as(&app, &existing_cookie, ME).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "callback denial must immediately end established sessions"
+    );
+    let token_status = reqwest::Client::new()
+        .get(format!("{}/api/v1/admin/repos", app.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(
+        token_status,
+        StatusCode::FORBIDDEN,
+        "callback denial must immediately revoke token access"
+    );
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE github_id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(role, "none");
+}
