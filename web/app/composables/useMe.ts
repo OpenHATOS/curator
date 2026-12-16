@@ -1,9 +1,11 @@
+import { ApiError } from '~/composables/useApi'
 import type { Me } from '~/types'
 
 /**
  * The signed-in user, cached in one shared state entry. The auth middleware,
- * the layout and the write controls all read the same copy. It is fetched
- * once, by `load()`, and dropped by `clear()` on logout or a 401.
+ * the layout and the write controls all read the same copy. It is refreshed
+ * on navigation and on 403 responses, and dropped by `clear()` on logout or
+ * a 401.
  */
 export function useMe() {
   const me = useState<Me | null>('me', () => null)
@@ -11,8 +13,15 @@ export function useMe() {
 
   /** Fetches /api/v1/auth/me, replacing whatever is cached. */
   async function refresh(): Promise<Me> {
-    me.value = await useApi().get<Me>('/api/v1/auth/me')
-    return me.value
+    try {
+      me.value = await useApi().get<Me>('/api/v1/auth/me')
+      return me.value
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        me.value = null
+      }
+      throw err
+    }
   }
 
   /**

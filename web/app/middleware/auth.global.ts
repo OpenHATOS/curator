@@ -1,11 +1,10 @@
+import { ApiError } from '~/composables/useApi'
 import { isLoginPath } from '~/utils/loginPath'
 
 export default defineNuxtRouteMiddleware(async (to) => {
   if (isLoginPath(to.path)) return
 
-  const { me, refresh } = useMe()
-  if (me.value) return
-
+  const { refresh } = useMe()
   try {
     await refresh()
   } catch (err) {

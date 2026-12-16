@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ApiError } from '~/composables/useApi'
 import type { AuditEntry, PageAuditEntry, Stats } from '~/types'
 
 const api = useApi()
@@ -10,6 +11,18 @@ const audit = ref<AuditEntry[]>([])
 const loading = ref(true)
 const failed = ref(false)
 
+async function loadAuditIfOwner(): Promise<PageAuditEntry | null> {
+  if (!isOwner.value) return null
+  try {
+    return await api.get<PageAuditEntry>('/api/v1/admin/audit?per_page=10')
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 403 && !isOwner.value)) {
+      toastError(err)
+    }
+    return null
+  }
+}
+
 async function load() {
   loading.value = true
   failed.value = false
@@ -17,9 +30,7 @@ async function load() {
     await loadMe()
     const [nextStats, page] = await Promise.all([
       api.get<Stats>('/api/v1/admin/stats'),
-      isOwner.value
-        ? api.get<PageAuditEntry>('/api/v1/admin/audit?per_page=10')
-        : Promise.resolve(null),
+      loadAuditIfOwner(),
     ])
     stats.value = nextStats
     audit.value = page?.items ?? []

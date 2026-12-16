@@ -269,4 +269,56 @@ describe('member view', () => {
     await waitForSignedIn()
     await vi.waitFor(() => expect(navigateTo).toHaveBeenCalledWith('/repos'))
   })
+
+  it('role_change_within_spa_session_keeps_read_views_and_drops_owner_controls', async () => {
+    const owner: Me = { username: 'octo', kind: 'github', role: 'owner' }
+    let currentMe: Me = owner
+    registerEndpoint('/api/v1/auth/me', () => currentMe)
+    registerEndpoint('/api/v1/admin/repos', () => [localRepo, virtualRepo])
+    registerEndpoint('/api/v1/admin/stats', () => ({
+      repos: 2,
+      crates: 5,
+      versions: 10,
+      cached_blobs: 3,
+      blob_bytes: 1536,
+      upstreams: [{ repo: 'crates-io', ok: true, last_checked_at: '2026-12-15T11:00:00Z' }],
+    }))
+    registerEndpoint('/api/v1/admin/audit', (event) => {
+      setResponseStatus(event, 403)
+      return { errors: [{ detail: 'forbidden' }] }
+    })
+    registerEndpoint('/api/v1/admin/settings', (event) => {
+      setResponseStatus(event, 403)
+      return { errors: [{ detail: 'forbidden' }] }
+    })
+
+    // Start the session as an owner with the layout mounted.
+    const layout = await mountSuspended(DefaultLayout, {
+      slots: { default: () => 'page body' },
+    })
+    mounted.push(layout)
+    await vi.waitFor(() => expect(layout.text()).toContain('Role: owner'))
+    expect(layout.findAll('nav a').map((link) => link.text())).toContain('Audit')
+
+    // Demote on the server while the SPA still caches `owner`.
+    currentMe = { username: 'octo', kind: 'github', role: 'member' }
+
+    // Mounting Setup while cached `owner` hits 403 on settings: Setup must
+    // still render its read view and refresh `me` so layout controls update.
+    const setup = await mountSuspended(SetupPage, { route: '/setup' })
+    mounted.push(setup)
+    await vi.waitFor(() => expect(setup.text()).toContain('[registries.curator]'))
+    await vi.waitFor(() => expect(layout.text()).toContain('Role: member'))
+    expect(layout.findAll('nav a').map((link) => link.text())).not.toContain('Audit')
+    expect(layout.findAll('nav a').map((link) => link.text())).not.toContain('Settings')
+
+    // Reset cache to stale `owner` to exercise Dashboard hitting 403 on audit.
+    useState<Me | null>('me', () => null).value = owner
+    const dashboard = await mountSuspended(DashboardPage, { route: '/' })
+    mounted.push(dashboard)
+    await vi.waitFor(() => expect(dashboard.text()).toContain('1.5 KiB'))
+    expect(dashboard.text()).toContain('crates-io')
+    expect(dashboard.text()).not.toContain('Recent activity')
+    await vi.waitFor(() => expect(useState<Me | null>('me', () => null).value?.role).toBe('member'))
+  })
 })
