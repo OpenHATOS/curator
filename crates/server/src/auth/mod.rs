@@ -100,6 +100,16 @@ impl Principal {
         }
     }
 
+    /// The name shown to the user: the bare login for a GitHub user, the
+    /// actor name otherwise (`admin`, `token:<name>`).
+    #[must_use]
+    pub fn username(&self) -> &str {
+        match self.kind {
+            PrincipalKind::Github => self.actor.strip_prefix("github:").unwrap_or(&self.actor),
+            PrincipalKind::Password | PrincipalKind::Token => &self.actor,
+        }
+    }
+
     /// A signed-in GitHub user with a usable role.
     #[must_use]
     pub fn github(user_id: i64, login: &str, role: Role) -> Self {

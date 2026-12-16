@@ -268,7 +268,8 @@ impl fmt::Debug for Login {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Me {
-    /// `admin`, `github:<login>` or `token:<name>`.
+    /// The bare GitHub login for a GitHub user, `admin` for the password
+    /// admin, or `token:<name>` for an API token.
     pub username: String,
     /// `owner` or `member`.
     pub role: String,

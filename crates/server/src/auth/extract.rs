@@ -28,7 +28,8 @@ impl FromRequestParts<AppState> for MaybePrincipal {
             }
         }
         if let Some(cookie) = session::cookie_value(&parts.headers) {
-            let principal = session::principal(&state.pool, cookie)
+            let password_login = state.config.admin_password.is_some();
+            let principal = session::principal(&state.pool, cookie, password_login)
                 .await
                 .map_err(AppError::Internal)?;
             return Ok(Self(principal));

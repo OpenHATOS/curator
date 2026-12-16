@@ -49,14 +49,20 @@ struct SessionRow {
     role: Option<String>,
 }
 
-/// The principal for a session cookie. A password session is an owner. A
-/// GitHub session carries the user's role, and a user whose role is `none`
-/// gets no principal. An unknown or expired cookie gets none.
+/// The principal for a session cookie. A password session is an owner, but
+/// only while password login is enabled (`password_login`): once it is turned
+/// off, old password cookies stop working. A GitHub session carries the user's
+/// role, and a user whose role is `none` gets no principal. An unknown or
+/// expired cookie gets none.
 ///
 /// # Errors
 ///
 /// Returns an error if the query fails.
-pub async fn principal(pool: &PgPool, cookie: &str) -> anyhow::Result<Option<Principal>> {
+pub async fn principal(
+    pool: &PgPool,
+    cookie: &str,
+    password_login: bool,
+) -> anyhow::Result<Option<Principal>> {
     let row: Option<SessionRow> = sqlx::query_as(
         "SELECT a.username AS admin_username, u.id AS user_id, u.login, u.role \
          FROM sessions s \
@@ -71,7 +77,7 @@ pub async fn principal(pool: &PgPool, cookie: &str) -> anyhow::Result<Option<Pri
         return Ok(None);
     };
     if row.admin_username.is_some() {
-        return Ok(Some(Principal::password_admin()));
+        return Ok(password_login.then(Principal::password_admin));
     }
     let (Some(user_id), Some(login), Some(role)) = (row.user_id, row.login, row.role) else {
         return Ok(None);
@@ -213,7 +219,7 @@ pub async fn logout(
 pub async fn me(principal: MaybePrincipal) -> Result<Json<Me>, AppError> {
     let principal = principal.0.ok_or(AppError::Unauthorized)?;
     Ok(Json(Me {
-        username: principal.actor,
+        username: principal.username().to_owned(),
         role: principal.role.as_str().to_owned(),
         kind: principal.kind.as_str().to_owned(),
     }))

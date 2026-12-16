@@ -158,17 +158,17 @@ async fn me_reports_role_and_kind(pool: PgPool) {
     let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
     let me = as_me(get_as(&app, &owner, ME).await.1);
     assert_eq!(
-        (me.role.as_str(), me.kind.as_str()),
-        ("owner", "github"),
-        "github owner"
+        (me.username.as_str(), me.role.as_str(), me.kind.as_str()),
+        ("octo", "owner", "github"),
+        "github owner shows the bare login"
     );
 
     let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
     let me = as_me(get_as(&app, &member, ME).await.1);
     assert_eq!(
-        (me.role.as_str(), me.kind.as_str()),
-        ("member", "github"),
-        "github member"
+        (me.username.as_str(), me.role.as_str(), me.kind.as_str()),
+        ("mona", "member", "github"),
+        "github member shows the bare login"
     );
 
     let login = client
@@ -371,4 +371,71 @@ async fn sealed_tokens_are_stored_not_plaintext(pool: PgPool) {
 /// Parses the body of a response that is known to be a `Me`.
 fn as_me(value: Value) -> Me {
     serde_json::from_value(value).expect("Me body")
+}
+
+#[sqlx::test]
+async fn password_session_refused_when_password_disabled(pool: PgPool) {
+    // Sign in while password login is on, then serve the same database with
+    // it off. The old admin cookie must stop working.
+    let enabled = spawn(pool.clone()).await;
+    let login = reqwest::Client::new()
+        .post(format!("{}{LOGIN}", enabled.base))
+        .json(&Login {
+            username: "admin".into(),
+            password: "test-pass".into(),
+        })
+        .send()
+        .await
+        .unwrap();
+    let cookie = login
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .trim_start_matches("curator_session=")
+        .to_owned();
+    let (status, _) = get_as(&enabled, &cookie, ME).await;
+    assert_eq!(status, StatusCode::OK, "works while enabled");
+
+    let disabled = spawn_with(pool, |cfg| cfg.admin_password = None).await;
+    let (status, _) = get_as(&disabled, &cookie, ME).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "old password cookie refused"
+    );
+    let (status, _) = get_as(&disabled, &cookie, "/api/v1/admin/tokens").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "admin routes refused too");
+}
+
+#[sqlx::test]
+async fn sessions_need_exactly_one_principal(pool: PgPool) {
+    let _app = spawn(pool.clone()).await;
+    let (user_id, _) = insert_github_user(&pool, "mona", Role::Member).await;
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM admin_user WHERE username = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let both = sqlx::query(
+        "INSERT INTO sessions (id, admin_id, user_id, expires_at) \
+         VALUES ('both', $1, $2, now() + interval '1 day')",
+    )
+    .bind(admin_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await;
+    assert!(both.is_err(), "a session with both ids is refused");
+
+    let neither = sqlx::query(
+        "INSERT INTO sessions (id, admin_id, user_id, expires_at) \
+         VALUES ('neither', NULL, NULL, now() + interval '1 day')",
+    )
+    .execute(&pool)
+    .await;
+    assert!(neither.is_err(), "a session with no id is refused");
 }
