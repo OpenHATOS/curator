@@ -8,7 +8,7 @@ use axum::{
 use curator_core::{api::RepoKind, name::CrateName, scope::Scope};
 use serde_json::{Value, json};
 
-use super::{repo_named, require_cargo, settings_and_base, unsupported};
+use super::{repo_named, require_cargo, settings_and_base};
 use crate::{
     auth::MaybePrincipal,
     error::AppError,
@@ -79,27 +79,25 @@ async fn set_state(
         repo
     };
 
-    let found = match target.kind {
-        RepoKind::Local => {
-            local::set_yanked(&state.pool, &target, &name_lower, version, yanked, &actor)
-                .await
-                .map_err(AppError::Internal)?
-        }
-        RepoKind::Remote => {
-            // Yanking forces the flag on, unyanking forces it off, both
-            // regardless of what the upstream says.
-            remote::set_yank_override(
-                &state.pool,
-                &target,
-                &name_lower,
-                version,
-                Some(yanked),
-                &actor,
-            )
+    // A target is never virtual: the admin API and the member walk both refuse
+    // virtual members, so every target is local or remote.
+    let found = if target.kind == RepoKind::Local {
+        local::set_yanked(&state.pool, &target, &name_lower, version, yanked, &actor)
             .await
             .map_err(AppError::Internal)?
-        }
-        RepoKind::Virtual => return Err(unsupported()),
+    } else {
+        // Yanking forces the flag on, unyanking forces it off, both
+        // regardless of what the upstream says.
+        remote::set_yank_override(
+            &state.pool,
+            &target,
+            &name_lower,
+            version,
+            Some(yanked),
+            &actor,
+        )
+        .await
+        .map_err(AppError::Internal)?
     };
     if !found {
         return Err(AppError::NotFound("version not found".into()));
