@@ -89,8 +89,10 @@ org = "OpenHATOS"                    # or CURATOR_GITHUB_ORG
 ```
 
 While GitHub is unreachable, read access never expires, whereas publish and
-admin access expire `outage_grace_secs` (default 86400 seconds) after the last
-successful check.
+admin access expire `min(outage_grace_secs, 86400)` seconds (at most 24 hours;
+default 86400 seconds) after the last successful check. Curator runs as a
+single server process; single-flight role checks and GitHub refresh-token
+rotation rely on one process.
 
 ## Cargo setup
 
@@ -169,22 +171,29 @@ The MCP tools are read-only by default. Add `"--allow-writes"` to the server's
 `args` to register the write tools, such as `set_virtual_members` and
 `set_yank_override`. Without that flag they are not registered at all.
 
-The MCP server's token is an admin token. Every tool calls the admin API, and a
-read-scoped token cannot use it. So `--allow-writes` is the only write guard
-the MCP server has: the token itself can still change things through the API.
-Give the MCP server its own token, and revoke it when it is no longer needed.
+Read-scoped tokens work for the repository, crate, resolution, and stats tools
+(`list_repositories`, `get_repository`, `search_crates`, `crate_detail`,
+`resolve_crate`, and `stats`), whose server routes require `read`. The
+`audit_log` tool and the write tools enabled by `--allow-writes` call server
+routes that require `admin` scope. When using an `admin` token, `--allow-writes`
+is only a client-side guard: the token itself can still change things through
+the API. Give the MCP server its own token with the narrowest scope it needs,
+and revoke it when it is no longer needed.
 
 ## Public URL behind a TLS reverse proxy
 
 When Curator runs behind a TLS reverse proxy, set `public_url` to the address
 clients use, for example `https://registry.example.com/`. Set it in the config
-file, or in the admin settings. It controls three things:
+file, or in the admin settings. It controls four things:
 
 - the `dl` and `api` URLs in `config.json`, which cargo follows for downloads
   and the API;
 - the login URL in the `WWW-Authenticate` challenge that cargo shows;
 - the session cookie's `Secure` flag, which is set when the base URL starts
-  with `https://`.
+  with `https://`;
+- the GitHub App OAuth callback URI (`<public_url>/api/v1/auth/github/callback`),
+  which requires `public_url` to be configured explicitly (it is never derived
+  from the `Host` header).
 
 Without `public_url`, the base URL is built from the request's `Host` header
 over `http://`. Cargo then gets plain HTTP URLs, and the session cookie is not
