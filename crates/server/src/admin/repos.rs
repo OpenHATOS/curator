@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use url::Url;
 
-use super::{admin_actor, internal, is_unique_violation, repo_by_name};
+use super::{admin_actor, internal, is_unique_violation, reader, repo_by_name};
 use crate::{
     audit,
     auth::MaybePrincipal,
@@ -140,14 +140,14 @@ async fn check_publish_target(
     responses(
         (status = 200, description = "Every repo, ordered by name", body = Vec<Repo>),
         (status = 401, description = "No credentials"),
-        (status = 403, description = "The caller lacks the admin scope"),
+        (status = 403, description = "The caller lacks the read scope"),
     )
 )]
 pub async fn list_repos(
     State(state): State<AppState>,
     principal: MaybePrincipal,
 ) -> Result<Json<Vec<Repo>>, AppError> {
-    admin_actor(&principal)?;
+    reader(&principal)?;
     let rows = model::list_repos(&state.pool).await.map_err(internal)?;
     let mut repos = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -221,7 +221,7 @@ pub async fn show_repo(
     principal: MaybePrincipal,
     Path(name): Path<String>,
 ) -> Result<Json<Repo>, AppError> {
-    admin_actor(&principal)?;
+    reader(&principal)?;
     let row = repo_by_name(&state, &name).await?;
     Ok(Json(repo_view(&state.pool, &row).await?))
 }

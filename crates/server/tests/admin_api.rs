@@ -605,13 +605,40 @@ async fn admin_routes_require_admin(pool: PgPool) {
     let (_, read_only) = tokens::create(&pool, "reader", &[Scope::Read], None)
         .await
         .expect("read token");
-    let forbidden = client
+    let read = client
         .get(&url)
-        .bearer_auth(read_only)
+        .bearer_auth(&read_only)
         .send()
         .await
-        .expect("read-only");
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        .expect("read-only GET");
+    assert_eq!(read.status(), StatusCode::OK, "GET routes need read scope");
+
+    let write = client
+        .post(&url)
+        .bearer_auth(&read_only)
+        .json(&json!({ "name": "nope", "kind": "local" }))
+        .send()
+        .await
+        .expect("read-only POST");
+    assert_eq!(write.status(), StatusCode::FORBIDDEN, "writes need admin");
+}
+
+#[sqlx::test]
+async fn read_scope_reads_but_cannot_audit_or_settings(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let (_, read_only) = tokens::create(&pool, "reader", &[Scope::Read], None)
+        .await
+        .expect("read token");
+    let client = reqwest::Client::new();
+    for path in ["/api/v1/admin/audit", "/api/v1/admin/settings"] {
+        let response = client
+            .get(format!("{}{path}", app.base))
+            .bearer_auth(&read_only)
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "GET {path}");
+    }
 }
 
 #[sqlx::test]

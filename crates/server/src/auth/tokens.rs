@@ -106,10 +106,7 @@ pub async fn verify(pool: &PgPool, raw: &str) -> Result<Option<Principal>> {
         tracing::warn!(token_id = id, error = %err, "could not record token use");
     }
 
-    Ok(Some(Principal {
-        actor: format!("token:{name}"),
-        scopes: parse_scopes(&scopes)?,
-    }))
+    Ok(Some(Principal::token(&name, parse_scopes(&scopes)?)))
 }
 
 /// List tokens that have not been revoked. Secrets are never included.

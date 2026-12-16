@@ -268,7 +268,20 @@ impl fmt::Debug for Login {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Me {
+    /// `admin`, `github:<login>` or `token:<name>`.
     pub username: String,
+    /// `owner` or `member`.
+    pub role: String,
+    /// `github`, `password` or `token`.
+    pub kind: String,
+}
+
+/// The sign-in methods the server offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AuthMethods {
+    pub github: bool,
+    pub password: bool,
 }
 
 #[cfg(test)]

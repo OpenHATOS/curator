@@ -15,7 +15,7 @@ use curator_core::api::{CrateDetail, CrateSummary, CrateVersion, Page, RepoKind,
 use serde::Deserialize;
 use sqlx::FromRow;
 
-use super::{admin_actor, crate_name_lower, internal, repo_by_name, window};
+use super::{admin_actor, crate_name_lower, internal, reader, repo_by_name, window};
 use crate::{
     auth::MaybePrincipal,
     error::AppError,
@@ -58,7 +58,7 @@ pub async fn list_crates(
     principal: MaybePrincipal,
     Query(params): Query<ListCratesParams>,
 ) -> Result<Json<Page<CrateSummary>>, AppError> {
-    admin_actor(&principal)?;
+    reader(&principal)?;
     if let Some(repo) = &params.repo {
         repo_by_name(&state, repo).await?;
     }
@@ -200,7 +200,7 @@ pub async fn crate_detail(
     principal: MaybePrincipal,
     Path((name, crate_name)): Path<(String, String)>,
 ) -> Result<Json<CrateDetail>, AppError> {
-    admin_actor(&principal)?;
+    reader(&principal)?;
     let repo = repo_by_name(&state, &name).await?;
     let name_lower = crate_name_lower(&crate_name)?;
     let owner = answering_repo(&state, &repo, &name_lower).await?;

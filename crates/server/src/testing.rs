@@ -4,10 +4,16 @@
 
 use std::{future::IntoFuture, io::Write};
 
+use chrono::{Duration as ChronoDuration, Utc};
+
 use crate::{
-    auth::tokens,
+    auth::{
+        Role, session, tokens,
+        users::{self, SealedPair},
+    },
     build_router,
     config::Config,
+    github::crypto::Sealer,
     repos::model::{default_remote_settings, get_repo, update_settings},
     state::AppState,
 };
@@ -76,6 +82,31 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         data_dir,
         upstream,
     }
+}
+
+/// The key the test sealer derives from. Any value works.
+const TEST_CLIENT_SECRET: &str = "test-client-secret";
+
+/// Creates a GitHub user with `role` and a live session, without calling
+/// GitHub. Returns the user id and the session cookie value. Send it as
+/// `Cookie: curator_session=<value>`.
+pub async fn insert_github_user(pool: &PgPool, login: &str, role: Role) -> (i64, String) {
+    let sealer = Sealer::new(TEST_CLIENT_SECRET);
+    let now = Utc::now();
+    let pair = SealedPair {
+        access_token_enc: sealer.seal("gho_test_access"),
+        access_expires_at: now + ChronoDuration::hours(8),
+        refresh_token_enc: sealer.seal("ghr_test_refresh"),
+        refresh_expires_at: now + ChronoDuration::days(180),
+    };
+    let github_id = i64::from(rand::random::<u32>());
+    let user_id = users::upsert(pool, github_id, login, role, &pair)
+        .await
+        .expect("user row");
+    let cookie = session::create_for_user(pool, user_id)
+        .await
+        .expect("user session");
+    (user_id, cookie)
 }
 
 /// Repoints the bootstrapped `crates-io` repo at a mock upstream, keeping the

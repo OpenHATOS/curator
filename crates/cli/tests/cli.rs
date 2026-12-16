@@ -427,11 +427,12 @@ async fn forbidden_hint(pool: PgPool) {
         .await
         .expect("read token");
 
+    // Reads are allowed with a read token, so the hint comes from a write.
     let out = harness
         .exec(
             &harness.app.base,
             Some(&reader.token),
-            &["repo", "list"],
+            &["repo", "create", "nope", "--kind", "local"],
             &[],
         )
         .await;

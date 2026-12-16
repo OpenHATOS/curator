@@ -1,5 +1,6 @@
-//! Admin JSON API under `/api/v1/admin`. Every route needs the `admin` scope,
-//! and every mutation writes an audit entry under the caller's actor name.
+//! Admin JSON API under `/api/v1/admin`. Read routes need the `read` scope.
+//! Writes, the audit log, settings and the token routes need `admin`. Every
+//! mutation writes an audit entry under the caller's actor name.
 
 pub mod audit;
 pub mod crates;
@@ -30,6 +31,16 @@ const MAX_PER_PAGE: u32 = 100;
 /// `Unauthorized` without a principal, `Forbidden` without the admin scope.
 pub(crate) fn admin_actor(principal: &MaybePrincipal) -> Result<String, AppError> {
     Ok(require(&principal.0, Scope::Admin)?.actor.clone())
+}
+
+/// Checks the read scope for the admin GET routes that members may use, and
+/// returns the caller's actor name.
+///
+/// # Errors
+///
+/// `Unauthorized` without a principal, `Forbidden` without the read scope.
+pub(crate) fn reader(principal: &MaybePrincipal) -> Result<String, AppError> {
+    Ok(require(&principal.0, Scope::Read)?.actor.clone())
 }
 
 /// `LIMIT` and `OFFSET` for a 1-based page. `page` defaults to 1 and `per_page`
