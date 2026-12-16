@@ -1,10 +1,11 @@
 //! Test harness: spawns a real server against a Postgres database, with a
-//! mock upstream for the bootstrapped `crates-io` repo. Enabled by the
-//! `testing` feature so other crates' tests can reuse it.
+//! mock upstream for the bootstrapped `crates-io` repo and, when asked, a mock
+//! GitHub. Enabled by the `testing` feature so other crates' tests can reuse it.
 
 use std::{future::IntoFuture, io::Write};
 
 use chrono::{Duration as ChronoDuration, Utc};
+use url::Url;
 
 use crate::{
     auth::{
@@ -12,17 +13,21 @@ use crate::{
         users::{self, SealedPair},
     },
     build_router,
-    config::Config,
+    config::{Config, GithubConfig},
     github::crypto::Sealer,
     repos::model::{default_remote_settings, get_repo, update_settings},
     state::AppState,
 };
-use curator_core::{name::index_path, scope::Scope};
-use reqwest::StatusCode;
+use curator_core::{api::Me, name::index_path, scope::Scope};
+use reqwest::{StatusCode, header};
+use serde_json::json;
 use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{any, method, path, path_regex},
+};
 
 #[derive(Debug)]
 pub struct TestApp {
@@ -33,6 +38,9 @@ pub struct TestApp {
     /// The mock standing in for the upstream of the bootstrapped `crates-io`
     /// repo. Unmatched requests get a 404, so no test reaches a real registry.
     pub upstream: MockServer,
+    /// The mock standing in for GitHub, when the app was made with
+    /// [`spawn_with_github`].
+    pub github: Option<MockServer>,
 }
 
 pub async fn spawn(pool: PgPool) -> TestApp {
@@ -40,6 +48,44 @@ pub async fn spawn(pool: PgPool) -> TestApp {
 }
 
 pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> TestApp {
+    spawn_inner(pool, |config, _base| customize(config)).await
+}
+
+/// Like [`spawn`], with GitHub sign-in configured for `org`. The App's web and
+/// API URLs point at a mock (see [`mock_github_user`]), and the public URL is
+/// the test server's own base URL, so the redirect URI matches it.
+pub async fn spawn_with_github(pool: PgPool, org: &str) -> TestApp {
+    let github = MockServer::start().await;
+    let github_url = Url::parse(&github.uri()).expect("mock URL");
+    let org = org.to_owned();
+    let mut app = spawn_inner(pool, move |config, base| {
+        config.public_url = Some(Url::parse(base).expect("test base URL"));
+        config.github = Some(test_github_config(&org, &github_url));
+    })
+    .await;
+    app.github = Some(github);
+    app
+}
+
+/// A `[github]` section that talks to `mock`, with the test App credentials.
+pub fn test_github_config(org: &str, mock: &Url) -> GithubConfig {
+    GithubConfig {
+        client_id: "test-client".into(),
+        client_secret: "test-secret".into(),
+        org: org.into(),
+        role_check_interval_secs: 3600,
+        outage_grace_secs: 86400,
+        web_url: mock.clone(),
+        api_url: mock.clone(),
+    }
+}
+
+/// Binds the listener first, so the config can name the base URL, then
+/// bootstraps and serves. `customize` gets the config and the base URL.
+async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) -> TestApp {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let base = format!("http://{addr}");
     let data_dir = tempfile::tempdir().expect("temp data dir");
     let database_url = std::env::var("DATABASE_URL").unwrap_or_default();
     let mut config = Config {
@@ -53,7 +99,7 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         admin_password: Some("test-pass".into()),
         github: None,
     };
-    customize(&mut config);
+    customize(&mut config, &base);
     crate::bootstrap::run(&pool, &config)
         .await
         .expect("bootstrap");
@@ -71,17 +117,147 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         .expect("admin token");
 
     let state = AppState::new(pool.clone(), config).expect("app state");
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local addr");
     tokio::spawn(axum::serve(listener, build_router(state)).into_future());
 
     TestApp {
-        base: format!("http://{addr}"),
+        base,
         pool,
         admin_token,
         data_dir,
         upstream,
+        github: None,
     }
+}
+
+/// Makes the mock GitHub answer as `login` (id `id`) with membership `role`.
+/// `role` is `admin` or `member` (active), `pending`, `none` (404) or `sso`
+/// (403 with `X-GitHub-SSO`). The token and user endpoints carry no login, so
+/// the mock holds one user at a time: this replaces the previous one.
+pub async fn mock_github_user(github: &MockServer, login: &str, id: i64, role: &str) {
+    github.reset().await;
+    let membership = match role {
+        "admin" | "member" => {
+            ResponseTemplate::new(200).set_body_json(json!({"state": "active", "role": role}))
+        }
+        "pending" => {
+            ResponseTemplate::new(200).set_body_json(json!({"state": "pending", "role": "member"}))
+        }
+        "none" => ResponseTemplate::new(404),
+        "sso" => ResponseTemplate::new(403).insert_header(
+            "X-GitHub-SSO",
+            "required; url=https://github.com/orgs/acme/sso",
+        ),
+        other => panic!("unknown mock GitHub role {other}"),
+    };
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "ghu_mock_access",
+            "expires_in": 28800,
+            "refresh_token": "ghr_mock_refresh",
+            "refresh_token_expires_in": 15_897_600,
+            "token_type": "bearer",
+        })))
+        .mount(github)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": id, "login": login})))
+        .mount(github)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(membership)
+        .mount(github)
+        .await;
+}
+
+/// Starts a sign-in with `next` (`/start`) without following redirects. Returns
+/// the `curator_login` attempt value and the OAuth `state` from the redirect.
+pub async fn start_sign_in(app: &TestApp, next: &str) -> (String, String) {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client");
+    let start = Url::parse_with_params(
+        &format!("{}/api/v1/auth/github/start", app.base),
+        &[("next", next)],
+    )
+    .expect("start URL");
+    let response = client.get(start).send().await.expect("start request");
+    assert_eq!(response.status(), StatusCode::FOUND, "start redirects");
+
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Url::parse(value).ok())
+        .expect("redirect to GitHub");
+    let state = location
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.into_owned())
+        .expect("state in redirect");
+    let attempt = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|cookie| cookie.strip_prefix("curator_login="))
+        .and_then(|rest| rest.split(';').next())
+        .expect("curator_login cookie")
+        .to_owned();
+    (attempt, state)
+}
+
+/// Completes a sign-in as GitHub would, with code `x`: the `/callback` request
+/// carries the attempt cookie. Does not follow redirects.
+pub async fn finish_sign_in(app: &TestApp, attempt: &str, state: &str) -> reqwest::Response {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client");
+    let callback = Url::parse_with_params(
+        &format!("{}/api/v1/auth/github/callback", app.base),
+        &[("code", "x"), ("state", state)],
+    )
+    .expect("callback URL");
+    client
+        .get(callback)
+        .header(header::COOKIE, format!("curator_login={attempt}"))
+        .send()
+        .await
+        .expect("callback request")
+}
+
+/// Signs `login` in through the mock GitHub and returns the session cookie
+/// value. The mock must already answer as `login` (see [`mock_github_user`]).
+/// Asserts that `/auth/me` reports the login.
+pub async fn github_login(app: &TestApp, login: &str) -> String {
+    let (attempt, state) = start_sign_in(app, "/").await;
+    let response = finish_sign_in(app, &attempt, &state).await;
+    assert_eq!(response.status(), StatusCode::OK, "sign-in for {login}");
+    let session = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|cookie| cookie.strip_prefix("curator_session="))
+        .and_then(|rest| rest.split(';').next())
+        .expect("session cookie")
+        .to_owned();
+
+    let me: Me = reqwest::Client::new()
+        .get(format!("{}/api/v1/auth/me", app.base))
+        .header(header::COOKIE, format!("curator_session={session}"))
+        .send()
+        .await
+        .expect("me request")
+        .json()
+        .await
+        .expect("me body");
+    assert_eq!(me.username, login, "signed in as the mocked user");
+    session
 }
 
 /// The key the test sealer derives from. Any value works.

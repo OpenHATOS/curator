@@ -3,7 +3,7 @@
 pub mod client;
 pub mod crypto;
 
-pub use client::{Answer, Client, GithubUser, OrgRole, TokenPair};
+pub use client::{Answer, Client, GithubUser, OrgRole, SSO_REASON, TokenPair};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::distr::{Alphanumeric, SampleString};

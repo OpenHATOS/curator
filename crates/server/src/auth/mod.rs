@@ -2,6 +2,7 @@
 //! admin and GitHub users) and the scope checks every route uses.
 
 pub mod extract;
+pub mod github_login;
 pub mod session;
 pub mod tokens;
 pub mod users;

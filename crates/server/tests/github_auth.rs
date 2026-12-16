@@ -3,18 +3,27 @@ mod common;
 use std::borrow::Cow;
 
 use curator_core::{
-    api::{Login, Me},
+    api::{AuthMethods, Login, Me},
     scope::Scope,
 };
 use curator_server::{
     auth::{Role, session, tokens, users},
-    github::crypto::Sealer,
+    github::{challenge_for, crypto::Sealer},
 };
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use url::Url;
+use wiremock::MockServer;
+use wiremock::{
+    Mock, ResponseTemplate,
+    matchers::{method, path},
+};
 
-use common::{TestApp, insert_github_user, publish, spawn, spawn_with};
+use common::{
+    TestApp, finish_sign_in, github_login, insert_github_user, mock_github_user, publish, spawn,
+    spawn_with, spawn_with_github, start_sign_in, test_github_config,
+};
 
 const ME: &str = "/api/v1/auth/me";
 const LOGIN: &str = "/api/v1/auth/login";
@@ -438,4 +447,447 @@ async fn sessions_need_exactly_one_principal(pool: PgPool) {
     .execute(&pool)
     .await;
     assert!(neither.is_err(), "a session with no id is refused");
+}
+
+const METHODS: &str = "/api/v1/auth/methods";
+const START: &str = "/api/v1/auth/github/start";
+const CALLBACK: &str = "/api/v1/auth/github/callback";
+const EXPIRED: &str = "This sign-in link has expired. Start again.";
+const NOT_MEMBER: &str = "Your GitHub account mona is not a member of acme.";
+
+fn no_redirects() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client")
+}
+
+fn gh(app: &TestApp) -> &MockServer {
+    app.github.as_ref().expect("GitHub mock")
+}
+
+fn set_cookies(response: &reqwest::Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().expect("ASCII cookie").to_owned())
+        .collect()
+}
+
+/// The full Set-Cookie header for `name`, with its attributes.
+fn find_set_cookie<'a>(cookies: &'a [String], name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}=");
+    cookies
+        .iter()
+        .map(String::as_str)
+        .find(|cookie| cookie.starts_with(&prefix))
+}
+
+/// The value part of a Set-Cookie header.
+fn cookie_value(set_cookie: &str) -> &str {
+    set_cookie
+        .split(';')
+        .next()
+        .and_then(|pair| pair.split_once('='))
+        .map_or("", |(_, value)| value)
+}
+
+async fn body_detail(response: reqwest::Response) -> String {
+    let body: Value = response.json().await.expect("JSON error body");
+    body["errors"][0]["detail"]
+        .as_str()
+        .expect("detail")
+        .to_owned()
+}
+
+#[sqlx::test]
+async fn methods_reflect_config(pool: PgPool) {
+    let both = spawn_with_github(pool.clone(), "acme").await;
+    let body: AuthMethods = reqwest::get(format!("{}{METHODS}", both.base))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        body,
+        AuthMethods {
+            github: true,
+            password: true
+        }
+    );
+
+    let password = spawn(pool.clone()).await;
+    let body: AuthMethods = reqwest::get(format!("{}{METHODS}", password.base))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!body.github, "no GitHub client without [github]");
+
+    let none = spawn_with(pool, |cfg| cfg.admin_password = None).await;
+    let body: AuthMethods = reqwest::get(format!("{}{METHODS}", none.base))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        body,
+        AuthMethods {
+            github: false,
+            password: false
+        }
+    );
+}
+
+#[sqlx::test]
+async fn start_redirects_with_pkce_and_state(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let start = Url::parse_with_params(&format!("{}{START}", app.base), &[("next", "/repos")])
+        .expect("start URL");
+    let response = no_redirects().get(start).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+
+    let location = Url::parse(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .expect("Location")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let mock_base = gh(&app).uri();
+    assert!(
+        location
+            .as_str()
+            .starts_with(&format!("{mock_base}/login/oauth/authorize?")),
+        "{location}"
+    );
+    let query: std::collections::HashMap<String, String> =
+        location.query_pairs().into_owned().collect();
+    assert_eq!(query["client_id"], "test-client");
+    assert_eq!(
+        query["redirect_uri"],
+        format!("{}/api/v1/auth/github/callback", app.base)
+    );
+    assert_eq!(query["code_challenge_method"], "S256");
+
+    let (stored_state, verifier, next): (String, String, Option<String>) =
+        sqlx::query_as("SELECT state, code_verifier, next FROM login_attempts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_state, query["state"]);
+    assert_eq!(query["code_challenge"], challenge_for(&verifier));
+    assert_eq!(next.as_deref(), Some("/repos"));
+
+    let cookies = set_cookies(&response);
+    let login = find_set_cookie(&cookies, "curator_login").expect("login cookie");
+    let attempt: String = sqlx::query_scalar("SELECT id FROM login_attempts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(cookie_value(login), attempt);
+    for attribute in [
+        "HttpOnly",
+        "SameSite=Lax",
+        "Path=/api/v1/auth/github",
+        "Max-Age=600",
+    ] {
+        assert!(login.contains(attribute), "{login}");
+    }
+    assert!(!login.contains("Secure"), "http base URL: {login}");
+
+    let remaining: f64 = sqlx::query_scalar(
+        "SELECT (EXTRACT(EPOCH FROM expires_at - now()))::float8 FROM login_attempts",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!((590.0..=600.0).contains(&remaining), "{remaining}");
+}
+
+#[sqlx::test]
+async fn start_requires_public_url(pool: PgPool) {
+    let mock = MockServer::start().await;
+    let mock_url = Url::parse(&mock.uri()).unwrap();
+    // No public_url anywhere: spawn_with does not set one.
+    let app = spawn_with(pool.clone(), |cfg| {
+        cfg.github = Some(test_github_config("acme", &mock_url));
+    })
+    .await;
+    let response = no_redirects()
+        .get(format!("{}{START}", app.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_detail(response).await,
+        "set public_url before using GitHub sign-in"
+    );
+    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM login_attempts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0, "no attempt without a redirect URI");
+}
+
+#[sqlx::test]
+async fn callback_returns_page_not_redirect(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let (attempt, state) = start_sign_in(&app, "/repos").await;
+
+    let response = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(response.status(), StatusCode::OK, "a page, not a redirect");
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"),
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_SECURITY_POLICY],
+        "default-src 'none'"
+    );
+    let cookies = set_cookies(&response);
+    let session = find_set_cookie(&cookies, "curator_session").expect("session cookie");
+    assert!(session.contains("HttpOnly"), "{session}");
+    let cleared = find_set_cookie(&cookies, "curator_login").expect("login cookie cleared");
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+
+    let body = response.text().await.unwrap();
+    assert!(
+        body.contains(r#"<meta http-equiv="refresh" content="0;url=/repos">"#),
+        "{body}"
+    );
+    assert!(!body.contains("<script"), "no inline script: {body}");
+}
+
+#[sqlx::test]
+async fn owner_login_gets_admin(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let cookie = github_login(&app, "octo").await;
+
+    let (status, _) = get_as(&app, &cookie, "/api/v1/admin/audit").await;
+    assert_eq!(status, StatusCode::OK, "owners reach admin routes");
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE login = 'octo'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(role, "owner");
+}
+
+#[sqlx::test]
+async fn member_login_gets_read(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    seed_crate(&app).await;
+    mock_github_user(gh(&app), "mona", 2, "member").await;
+    let cookie = github_login(&app, "mona").await;
+
+    let (status, _) = get_as(&app, &cookie, "/api/v1/admin/repos").await;
+    assert_eq!(status, StatusCode::OK, "members read");
+    let (status, _) = get_as(&app, &cookie, "/api/v1/admin/audit").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "members do not admin");
+}
+
+#[sqlx::test]
+async fn non_member_refused_and_audited(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "mona", 2, "none").await;
+    let (attempt, state) = start_sign_in(&app, "/").await;
+
+    let response = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        set_cookies(&response)
+            .iter()
+            .all(|c| !c.starts_with("curator_session="))
+    );
+    let body = response.text().await.unwrap();
+    assert!(body.contains(NOT_MEMBER), "{body}");
+    assert!(!body.contains("single sign-on"), "{body}");
+
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 0, "nothing is stored for a non-member");
+    let audit: (String, String) =
+        sqlx::query_as("SELECT actor, target FROM audit_log WHERE action = 'auth.denied'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audit, ("github:mona".into(), "mona".into()));
+}
+
+#[sqlx::test]
+async fn pending_member_refused(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "mona", 2, "pending").await;
+    let (attempt, state) = start_sign_in(&app, "/").await;
+
+    let response = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = response.text().await.unwrap();
+    assert!(body.contains(NOT_MEMBER), "{body}");
+}
+
+#[sqlx::test]
+async fn sso_refusal_asks_for_authorisation(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "mona", 2, "sso").await;
+    let (attempt, state) = start_sign_in(&app, "/").await;
+
+    let response = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = response.text().await.unwrap();
+    assert!(body.contains(NOT_MEMBER), "{body}");
+    assert!(
+        body.contains("Authorise the curator app for acme's single sign-on and try again."),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn state_reuse_refused(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let (attempt, state) = start_sign_in(&app, "/").await;
+    assert_eq!(
+        finish_sign_in(&app, &attempt, &state).await.status(),
+        StatusCode::OK
+    );
+
+    let again = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST, "single use");
+    assert!(again.text().await.unwrap().contains(EXPIRED));
+}
+
+#[sqlx::test]
+async fn state_mismatch_refused(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let (attempt, state) = start_sign_in(&app, "/").await;
+
+    let wrong = finish_sign_in(&app, &attempt, "not-the-state").await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    assert!(wrong.text().await.unwrap().contains(EXPIRED));
+
+    // A mismatch still uses the attempt up.
+    let right = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(right.status(), StatusCode::BAD_REQUEST, "attempt is gone");
+}
+
+#[sqlx::test]
+async fn callback_without_cookie_refused(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let response = no_redirects()
+        .get(format!("{}{CALLBACK}?code=x&state=y", app.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains(EXPIRED));
+}
+
+#[sqlx::test]
+async fn callback_unreachable_is_503(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(gh(&app))
+        .await;
+    let (attempt, state) = start_sign_in(&app, "/").await;
+
+    let response = finish_sign_in(&app, &attempt, &state).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response.text().await.unwrap();
+    assert!(
+        body.contains("GitHub could not be reached. Try again in a moment."),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn next_is_sanitised(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let (attempt, state) = start_sign_in(&app, "//evil.com").await;
+
+    let response = finish_sign_in(&app, &attempt, &state).await;
+    let body = response.text().await.unwrap();
+    assert!(body.contains(r#"content="0;url=/">"#), "{body}");
+    assert!(!body.contains("evil.com"), "{body}");
+}
+
+#[sqlx::test]
+async fn login_attempts_capped(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    sqlx::query(
+        "INSERT INTO login_attempts (id, state, code_verifier, next, expires_at) \
+         SELECT 'open-' || g, 's', 'v', '/', now() + interval '10 minutes' \
+         FROM generate_series(1, 1000) AS g",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let full = no_redirects()
+        .get(format!("{}{START}", app.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body_detail(full).await, "too many pending sign-ins");
+
+    // Expired rows are pruned on the next start, so they stop counting.
+    sqlx::query("UPDATE login_attempts SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let response = no_redirects()
+        .get(format!("{}{START}", app.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM login_attempts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "expired rows pruned, the new one kept");
+}
+
+#[sqlx::test]
+async fn rename_keeps_same_user(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 7, "admin").await;
+    github_login(&app, "octo").await;
+    let first: i64 = sqlx::query_scalar("SELECT id FROM users WHERE github_id = 7")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    mock_github_user(gh(&app), "octo-renamed", 7, "admin").await;
+    github_login(&app, "octo-renamed").await;
+
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, login FROM users")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![(first, "octo-renamed".to_owned())]);
 }

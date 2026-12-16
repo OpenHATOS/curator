@@ -22,20 +22,26 @@ use crate::{audit, error::AppError, settings, state::AppState};
 
 /// Name of the session cookie.
 pub const SESSION_COOKIE: &str = "curator_session";
-const SESSION_LIFETIME_SECS: i64 = 7 * 24 * 60 * 60;
+pub(super) const SESSION_LIFETIME_SECS: i64 = 7 * 24 * 60 * 60;
 const FAILED_LOGIN_DELAY: Duration = Duration::from_millis(500);
 
 /// The session cookie value from the request, if present.
 #[must_use]
 pub fn cookie_value(headers: &HeaderMap) -> Option<&str> {
+    named_cookie(headers, SESSION_COOKIE)
+}
+
+/// The value of the cookie called `name` in the request, if present and not
+/// empty.
+pub(super) fn named_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|cookies| cookies.split(';'))
         .find_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == SESSION_COOKIE && !value.is_empty()).then_some(value)
+            let (found, value) = pair.trim().split_once('=')?;
+            (found == name && !value.is_empty()).then_some(value)
         })
 }
 
@@ -248,7 +254,10 @@ async fn authenticate(
     .map_err(|err| AppError::Internal(err.into()))
 }
 
-async fn cookies_secure(state: &AppState, headers: &HeaderMap) -> Result<bool, AppError> {
+pub(super) async fn cookies_secure(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<bool, AppError> {
     let settings = settings::get(&state.pool)
         .await
         .map_err(AppError::Internal)?;
@@ -262,7 +271,7 @@ fn new_cookie_value() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn set_cookie_header(value: &str, secure: bool, max_age: i64) -> String {
+pub(super) fn set_cookie_header(value: &str, secure: bool, max_age: i64) -> String {
     let secure = if secure { "; Secure" } else { "" };
     format!(
         "{SESSION_COOKIE}={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"

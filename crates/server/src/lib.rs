@@ -30,7 +30,12 @@ use axum::{
 use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::{auth::session, config::Config, error::AppError, state::AppState};
+use crate::{
+    auth::{github_login, session},
+    config::Config,
+    error::AppError,
+    state::AppState,
+};
 
 /// Build the HTTP router.
 pub fn build_router(state: AppState) -> Router {
@@ -62,6 +67,9 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(session::login))
         .routes(routes!(session::logout))
         .routes(routes!(session::me))
+        .routes(routes!(github_login::methods))
+        .routes(routes!(github_login::start))
+        .routes(routes!(github_login::callback))
         .merge(admin::router())
 }
 

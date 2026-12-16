@@ -326,7 +326,7 @@ fn rest_failure<T>(status: StatusCode, headers: &HeaderMap) -> Answer<T> {
         || headers.contains_key(RETRY_AFTER);
     match status {
         StatusCode::FORBIDDEN if headers.contains_key("x-github-sso") => {
-            Answer::Lost("GitHub requires SSO authorization for this org".into())
+            Answer::Lost(SSO_REASON.into())
         }
         StatusCode::FORBIDDEN if rate_limited => {
             Answer::Unreachable("GitHub rate limit reached".into())
@@ -338,6 +338,9 @@ fn rest_failure<T>(status: StatusCode, headers: &HeaderMap) -> Answer<T> {
         status => Answer::Unreachable(format!("GitHub returned {status}")),
     }
 }
+
+/// The reason a membership check gives when GitHub wants SSO authorisation.
+pub const SSO_REASON: &str = "GitHub requires SSO authorization for this org";
 
 /// A network failure, without the URL. The URL never holds a token, but
 /// keeping it out is simpler than checking.

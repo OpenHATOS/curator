@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use crate::{
     blob::{BlobStore, FsBlobStore},
     config::Config,
+    github::{self, crypto::Sealer},
     repos::{singleflight::SingleFlight, upstream::Upstream},
 };
 
@@ -17,6 +18,10 @@ pub struct AppState {
     pub upstream: Upstream,
     pub singleflight: SingleFlight,
     pub blobs: Arc<dyn BlobStore>,
+    /// The GitHub App client. `Some` exactly when `[github]` is configured.
+    pub github: Option<github::Client>,
+    /// Seals GitHub tokens at rest. `Some` exactly when `github` is.
+    pub sealer: Option<Arc<Sealer>>,
 }
 
 impl AppState {
@@ -28,12 +33,24 @@ impl AppState {
     pub fn new(pool: PgPool, config: Config) -> anyhow::Result<Self> {
         let upstream = Upstream::new(config.upstream_timeout_secs)?;
         let blobs: Arc<dyn BlobStore> = Arc::new(FsBlobStore::new(config.data_dir.clone()));
+        let (github, sealer) = match config.github.as_ref() {
+            Some(github_config) => (
+                Some(github::Client::new(
+                    github_config,
+                    reqwest::Client::builder().build()?,
+                )),
+                Some(Arc::new(Sealer::new(&github_config.client_secret))),
+            ),
+            None => (None, None),
+        };
         Ok(Self {
             pool,
             config: Arc::new(config),
             upstream,
             singleflight: SingleFlight::default(),
             blobs,
+            github,
+            sealer,
         })
     }
 }
