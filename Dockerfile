@@ -11,8 +11,11 @@ RUN cargo build --release --locked -p curator-server
 # image: the runtime only copies /dist.
 FROM node:26-slim AS ui
 WORKDIR /web
+# The lockfile alone first, so the npm ci layer is reused until dependencies change.
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 COPY web/ ./
-RUN npm ci && npm run generate && cp -r .output/public /dist
+RUN npm run generate && cp -r .output/public /dist
 
 # Runtime image: the binary, the UI assets and nothing else.
 FROM gcr.io/distroless/cc-debian12

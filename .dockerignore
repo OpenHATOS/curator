@@ -4,6 +4,9 @@ target
 data
 docs
 web/node_modules
+web/dist
+web/test-results
+web/playwright-report
 web/.nuxt
 web/.output
 web/.data
