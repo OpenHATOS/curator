@@ -16,8 +16,13 @@ type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
  * Paths where a 401 must not redirect to /login. The login POST reports a
  * wrong password with a 401 that the login page shows itself. The session
  * check is handled by the auth middleware, which knows the destination path.
+ * A 401 from logout means the session is already gone; the layout signs out.
  */
-const NO_REDIRECT_ON_401 = new Set(['/api/v1/auth/login', '/api/v1/auth/me'])
+const NO_REDIRECT_ON_401 = new Set([
+  '/api/v1/auth/login',
+  '/api/v1/auth/me',
+  '/api/v1/auth/logout',
+])
 
 interface ErrorBody {
   errors?: { detail?: unknown }[]

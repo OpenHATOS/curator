@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import type { Me } from '~/types'
+import { ApiError } from '~/composables/useApi'
 
 const me = useState<Me | null>('me', () => null)
 const api = useApi()
+const toastError = useToastError()
 
 const links = [
   { label: 'Dashboard', to: '/' },
@@ -17,8 +19,12 @@ const links = [
 async function logout() {
   try {
     await api.post('/api/v1/auth/logout', {})
-  } catch {
-    // The session is already gone on the server, so the local sign-out still applies.
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 401)) {
+      toastError(err)
+      return
+    }
+    // A 401 means the session is already gone on the server, so signing out here is correct.
   }
   me.value = null
   await navigateTo('/login')
