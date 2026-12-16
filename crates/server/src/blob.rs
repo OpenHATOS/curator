@@ -155,8 +155,9 @@ impl BlobStore for FsBlobStore {
             }
         };
 
+        // Hex digits may come in either case. Both sides are compared lowercased.
         if let Some(expected) = expected_sha256
-            && expected != actual
+            && !expected.eq_ignore_ascii_case(&actual)
         {
             discard(&tmp).await;
             return Err(BlobError::ChecksumMismatch {
@@ -293,6 +294,16 @@ mod tests {
             .put_stream(chunks(&[b"hello world"]), Some(HELLO))
             .await
             .expect("put with matching checksum");
+        assert_eq!(put.sha256, HELLO);
+    }
+
+    #[tokio::test]
+    async fn put_with_uppercase_expected_checksum_ok() {
+        let (_dir, store) = store();
+        let put = store
+            .put_stream(chunks(&[b"hello world"]), Some(&HELLO.to_ascii_uppercase()))
+            .await
+            .expect("hex case does not change the digest");
         assert_eq!(put.sha256, HELLO);
     }
 
