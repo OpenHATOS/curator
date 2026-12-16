@@ -10,7 +10,7 @@ use curator_core::{
     api::{CreateToken, Repo},
     scope::Scope,
 };
-use curator_server::testing::{TestApp, spawn};
+use curator_server::testing::{TestApp, publish, spawn};
 use sqlx::PgPool;
 use tempfile::TempDir;
 use url::Url;
@@ -148,6 +148,19 @@ async fn virtual_order_unknown_member(pool: PgPool) {
     assert!(out.stderr.contains("nope"), "{}", out.stderr);
     // The rejected order was not applied.
     assert_eq!(members_of(&harness, "rust").await, ["private", "crates-io"]);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn crate_versions_is_an_alias_for_show(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let token = harness.app.admin_token.clone();
+    let published = publish(&harness.app, "private", "demo", "0.1.0", "[]", &token).await;
+    assert!(published.status().is_success(), "publish failed");
+
+    let out = harness.run(&["crate", "versions", "private", "demo"]).await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("0.1.0"), "{}", out.stdout);
 }
 
 #[sqlx::test(migrations = "../server/migrations")]

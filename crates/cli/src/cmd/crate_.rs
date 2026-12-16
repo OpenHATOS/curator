@@ -22,6 +22,7 @@ pub enum Command {
         page: Option<u32>,
     },
     /// Show a crate's versions.
+    #[command(visible_alias = "versions")]
     Show { repo: String, name: String },
     /// Override a version's yank state, or clear the override.
     YankOverride {
