@@ -276,6 +276,15 @@ fn json_result<T: Serialize>(outcome: Result<T, ClientError>) -> CallToolResult 
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(err) => CallToolResult::error(vec![ContentBlock::text(err.to_string())]),
         },
-        Err(err) => CallToolResult::error(vec![ContentBlock::text(err.to_string())]),
+        Err(err) => CallToolResult::error(vec![ContentBlock::text(tool_message(&err))]),
+    }
+}
+
+/// The text a tool error shows the client. An MCP client usually has no
+/// `curator login` to run, so an unauthorized answer names the token sources.
+fn tool_message(err: &ClientError) -> String {
+    match err {
+        ClientError::Unauthorized => "unauthorized (check CURATOR_TOKEN or --token)".to_owned(),
+        other => other.to_string(),
     }
 }

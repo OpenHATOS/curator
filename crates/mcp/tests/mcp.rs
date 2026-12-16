@@ -272,6 +272,21 @@ async fn set_virtual_members_description_explains_the_remote_risk(pool: PgPool) 
     );
 }
 
+#[sqlx::test(migrations = "../server/migrations")]
+async fn unauthorized_tool_error_names_the_token_sources(pool: PgPool) {
+    let app = spawn(pool).await;
+    let anonymous = Client::new(Url::parse(&app.base).expect("base URL"), None);
+    let mcp = connect(anonymous, false).await;
+
+    let result = call(&mcp, "list_repositories", json!({})).await;
+
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        first_text(&result),
+        "unauthorized (check CURATOR_TOKEN or --token)"
+    );
+}
+
 async fn mount_serde_index(app: &TestApp) {
     let line = json!({
         "name": "serde",
