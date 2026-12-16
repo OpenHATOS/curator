@@ -85,8 +85,8 @@ pub struct SetYankOverrideArgs {
     pub name: String,
     /// Exact version, such as `0.1.0`.
     pub version: String,
-    /// `true` forces the version yanked, `false` forces it not yanked, and
-    /// `null` clears the override.
+    /// `true` forces yanked, `false` forces not-yanked, omit or `null` clears
+    /// the override.
     pub yanked: Option<bool>,
 }
 
@@ -203,7 +203,7 @@ impl CuratorMcp {
     }
 
     #[tool(
-        description = "Force a crate version yanked or not yanked, or clear the override with yanked set to null. Affects what cargo sees for that version in the repository."
+        description = "Set or clear a yank override on one version of a remote repository. yanked true forces yanked, false forces not-yanked, omit or null clears the override. On success returns JSON with repo, name, version and yank_override (the value now set, or null when cleared)."
     )]
     async fn set_yank_override(
         &self,
@@ -218,7 +218,7 @@ impl CuratorMcp {
                     "repo": args.repo,
                     "name": args.name,
                     "version": args.version,
-                    "yanked": args.yanked,
+                    "yank_override": args.yanked,
                 })
             });
         Ok(json_result(outcome))

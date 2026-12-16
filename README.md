@@ -107,7 +107,7 @@ The MCP tools are read-only by default. Add `"--allow-writes"` to the server's
 `args` to register the write tools, such as `set_virtual_members` and
 `set_yank_override`. Without that flag they are not registered at all.
 
-## Public URL behind a TLS reverse proxy## Public URL behind a TLS reverse proxy
+## Public URL behind a TLS reverse proxy
 
 When Curator runs behind a TLS reverse proxy, set `public_url` to the address
 clients use, for example `https://registry.example.com/`. Set it in the config

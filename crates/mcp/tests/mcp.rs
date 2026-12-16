@@ -243,6 +243,9 @@ async fn set_yank_override_forces_and_clears(pool: PgPool) {
     )
     .await;
     assert_ne!(forced.is_error, Some(true), "{}", first_text(&forced));
+    let reply: Value = serde_json::from_str(&first_text(&forced)).expect("JSON");
+    assert_eq!(reply["yank_override"], true);
+    assert_eq!(reply["version"], "1.0.0");
     let detail = call(
         &mcp,
         "crate_detail",
@@ -260,6 +263,8 @@ async fn set_yank_override_forces_and_clears(pool: PgPool) {
     )
     .await;
     assert_ne!(cleared.is_error, Some(true), "{}", first_text(&cleared));
+    let reply: Value = serde_json::from_str(&first_text(&cleared)).expect("JSON");
+    assert!(reply["yank_override"].is_null());
     let detail = call(
         &mcp,
         "crate_detail",
