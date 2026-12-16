@@ -1,2 +1,5 @@
 [env]
+# Test threads share one Postgres server. Each `#[sqlx::test]` opens its own
+# pool, so more threads could exhaust its connections. The server allows 300
+# (see compose.yaml).
 RUST_TEST_THREADS = "4"
