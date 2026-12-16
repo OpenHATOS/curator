@@ -16,7 +16,8 @@ use crate::{Cli, config::Ctx};
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Sign in with a password and store an API token for this machine.
+    /// Store an API token for this machine: `--token <t>` to use an existing
+    /// token, or sign in with a password when the server offers it.
     Login(login::Args),
     /// Show the signed-in user and server statistics.
     Status,
@@ -49,7 +50,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         _ => Ctx::from_flags(cli.url.as_deref(), cli.token.as_deref(), cli.json)?,
     };
     match cli.command {
-        Command::Login(args) => login::run(&ctx, &args).await,
+        Command::Login(args) => login::run(&ctx, &args, cli.token.as_deref()).await,
         Command::Status => stats::status(&ctx).await,
         Command::Stats => stats::stats(&ctx).await,
         Command::Repo(command) => repo::run(&ctx, command).await,

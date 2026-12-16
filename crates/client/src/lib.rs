@@ -8,8 +8,9 @@ mod precedence;
 use std::{fmt, time::Duration};
 
 use curator_core::api::{
-    AuditEntry, CrateDetail, CrateSummary, CreateRepo, CreateToken, CreatedToken, Login, Me, Page,
-    Repo, ResolveResult, SetMembers, Settings, Stats, TokenInfo, UpdateRepo, YankOverride,
+    AuditEntry, AuthMethods, CrateDetail, CrateSummary, CreateRepo, CreateToken, CreatedToken,
+    Login, Me, Page, Repo, ResolveResult, SetMembers, Settings, Stats, TokenInfo, UpdateRepo,
+    YankOverride,
 };
 use reqwest::{Method, RequestBuilder, Response, header};
 use serde::de::DeserializeOwned;
@@ -447,6 +448,17 @@ impl Client {
     /// Any [`ClientError`]; no credentials is `Unauthorized`.
     pub async fn me(&self) -> Result<Me, ClientError> {
         self.json(self.request(Method::GET, &["api", "v1", "auth", "me"]))
+            .await
+    }
+
+    /// `GET /api/v1/auth/methods`: which sign-in methods the server offers.
+    /// Needs no credentials.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn methods(&self) -> Result<AuthMethods, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "auth", "methods"]))
             .await
     }
 }

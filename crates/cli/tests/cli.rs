@@ -10,7 +10,7 @@ use curator_core::{
     api::{CreateToken, Repo},
     scope::Scope,
 };
-use curator_server::testing::{TestApp, publish, spawn};
+use curator_server::testing::{TestApp, publish, spawn, spawn_with};
 use sqlx::PgPool;
 use tempfile::TempDir;
 use url::Url;
@@ -509,6 +509,103 @@ async fn login_wrong_password(pool: PgPool) {
         out.stderr
     );
     assert!(!harness.config_file().exists());
+}
+
+/// A new API token with `scopes`, made through the admin API. Returns its secret.
+async fn new_token(harness: &Harness, name: &str, scopes: Vec<Scope>) -> String {
+    let admin = Client::new(
+        Url::parse(&harness.app.base).expect("base URL"),
+        Some(harness.app.admin_token.clone()),
+    );
+    admin
+        .create_token(&CreateToken {
+            name: name.into(),
+            scopes,
+            expires_at: None,
+        })
+        .await
+        .expect("create token")
+        .token
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn login_with_token_saves_config(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let base = harness.app.base.clone();
+    let token = new_token(&harness, "laptop", vec![Scope::Admin]).await;
+
+    let out = harness
+        .exec(&base, None, &["--token", &token, "login"], &[])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_private(&harness.config_file());
+    let saved = std::fs::read_to_string(harness.config_file()).expect("read config");
+    assert!(saved.contains(&token), "{saved}");
+    // The saved token is enough on its own.
+    let status = harness.exec(&base, None, &["status"], &[]).await;
+    assert_eq!(status.code, 0, "{}", status.stderr);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn login_with_bad_token_fails_without_saving(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let base = harness.app.base.clone();
+
+    let out = harness
+        .exec(
+            &base,
+            None,
+            &["--token", "cur_not-a-real-token", "login"],
+            &[],
+        )
+        .await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.starts_with("error: invalid token"),
+        "{}",
+        out.stderr
+    );
+    assert!(!harness.config_file().exists());
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn login_without_password_method_explains(pool: PgPool) {
+    let harness = Harness {
+        app: spawn_with(pool, |config| config.admin_password = None).await,
+        home: tempfile::tempdir().expect("temp home"),
+    };
+    let base = harness.app.base.clone();
+
+    let out = harness.exec(&base, None, &["login"], &[]).await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.starts_with(
+            "error: password login is disabled. Create a token in the web UI \
+             and run `curator login --token <token>`."
+        ),
+        "{}",
+        out.stderr
+    );
+    assert!(!harness.config_file().exists());
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn status_shows_role(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let base = harness.app.base.clone();
+    let token = new_token(&harness, "owner-check", vec![Scope::Read]).await;
+    let login = harness
+        .exec(&base, None, &["--token", &token, "login"], &[])
+        .await;
+    assert_eq!(login.code, 0, "{}", login.stderr);
+
+    let out = harness.exec(&base, None, &["status"], &[]).await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("role: owner"), "{}", out.stdout);
 }
 
 #[sqlx::test(migrations = "../server/migrations")]
