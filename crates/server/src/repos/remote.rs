@@ -396,8 +396,9 @@ async fn answer_after_error(
     if last_ok_status == Some("not_found") {
         return Ok(IndexAnswer::NotFound);
     }
+    let scrubbed = crate::admin::repos::scrub_url_credentials(message);
     Ok(IndexAnswer::Unavailable(format!(
-        "upstream index unavailable: {message}"
+        "upstream index unavailable: {scrubbed}"
     )))
 }
 

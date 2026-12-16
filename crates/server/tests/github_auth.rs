@@ -1326,3 +1326,78 @@ async fn callback_session_and_login_audit_are_committed_with_decision(pool: PgPo
     .expect("auth.role_lost audit");
     assert!(lost_audit_id > login_audit_id);
 }
+
+#[sqlx::test]
+async fn stats_and_index_backoff_scrub_legacy_userinfo_with_legal_punctuation(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let (_, owner_cookie) = insert_github_user(&app, "octo", Role::Owner).await;
+    let (member_id, member_cookie) = insert_github_user(&app, "mona", Role::Member).await;
+    let (_, read_token) = tokens::create(&pool, Some(member_id), "ci", &[Scope::Read], None)
+        .await
+        .expect("token");
+
+    let (status, _) = send_as(
+        &app,
+        &owner_cookie,
+        Method::POST,
+        "/api/v1/admin/repos",
+        Some(json!({
+            "name": "punct-corp",
+            "kind": "remote",
+            "remote": {
+                "upstream_index_url": "https://user:p@ss;w,rd@upstream.example/index/",
+                "metadata_ttl_secs": 600,
+                "negative_ttl_secs": 300,
+                "mirror_upstream_yanks": true
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let repo_id: i64 =
+        sqlx::query_scalar("SELECT id FROM repositories WHERE name = 'punct-corp'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO remote_index_state (repo_id, name_lower, last_checked_at, status, last_error) \
+         VALUES ($1, 'serde', now(), 'error', \
+         'error sending request for url (https://user:p@ss;w,rd@upstream.example/index/se/rd/serde): connection refused')",
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Stats endpoint must strip the entire userinfo including punctuation.
+    let (status, stats) = get_as(&app, &member_cookie, "/api/v1/admin/stats").await;
+    assert_eq!(status, StatusCode::OK);
+    let stats_text = stats.to_string();
+    for secret in ["user:", "p@ss", "w,rd"] {
+        assert!(
+            !stats_text.contains(secret),
+            "stats leaked {secret}: {stats_text}"
+        );
+    }
+
+    // Remote index backoff path must also scrub legacy last_error instead of replaying raw credentials.
+    let index_resp = reqwest::Client::new()
+        .get(format!("{}/r/punct-corp/index/se/rd/serde", app.base))
+        .bearer_auth(&read_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(index_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let index_body = index_resp.text().await.unwrap();
+    for secret in ["user:", "p@ss", "w,rd"] {
+        assert!(
+            !index_body.contains(secret),
+            "index backoff leaked {secret}: {index_body}"
+        );
+    }
+    assert!(
+        index_body.contains("https://upstream.example/index/se/rd/serde"),
+        "{index_body}"
+    );
+}

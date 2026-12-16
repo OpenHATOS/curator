@@ -72,29 +72,46 @@ pub(crate) fn scrub_url_credentials(text: &str) -> String {
     while let Some(pos) = find_http_scheme(rest) {
         out.push_str(&rest[..pos]);
         let after_scheme = &rest[pos..];
-        let end = after_scheme
-            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '>' | ']' | ','))
+        let scheme_len = if after_scheme.starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        let ws_end = after_scheme
+            .find(char::is_whitespace)
             .unwrap_or(after_scheme.len());
-        let token = &after_scheme[..end];
-        if let Ok(url) = Url::parse(token)
-            && (!url.username().is_empty() || url.password().is_some())
+        let next_scheme_end = find_http_scheme(&after_scheme[scheme_len..ws_end])
+            .map_or(ws_end, |offset| scheme_len + offset);
+        let chunk_end = ws_end.min(next_scheme_end);
+        let chunk = &after_scheme[..chunk_end];
+        let candidate = chunk.trim_end_matches([':', ';', ',', '.', ')', ']', '>', '"', '\'']);
+        let suffix = &chunk[candidate.len()..];
+        if let Ok(mut url) = Url::parse(candidate)
+            && matches!(url.scheme(), "http" | "https")
         {
-            out.push_str(&redact_url_userinfo(token));
-        } else if let Some(scheme_end) = token.find("://") {
-            let authority_and_path = &token[scheme_end + 3..];
+            if !url.username().is_empty() || url.password().is_some() {
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+                out.push_str(url.as_str());
+            } else {
+                out.push_str(candidate);
+            }
+        } else if let Some(scheme_end) = candidate.find("://") {
+            let authority_and_path = &candidate[scheme_end + 3..];
             let authority_end = authority_and_path
                 .find(['/', '?', '#'])
                 .unwrap_or(authority_and_path.len());
             if let Some(at) = authority_and_path[..authority_end].rfind('@') {
-                out.push_str(&token[..scheme_end + 3]);
+                out.push_str(&candidate[..scheme_end + 3]);
                 out.push_str(&authority_and_path[at + 1..]);
             } else {
-                out.push_str(token);
+                out.push_str(candidate);
             }
         } else {
-            out.push_str(token);
+            out.push_str(candidate);
         }
-        rest = &after_scheme[end..];
+        out.push_str(suffix);
+        rest = &after_scheme[chunk_end..];
     }
     out.push_str(rest);
     out
@@ -511,4 +528,45 @@ pub async fn set_members(
 
     let row = repo_by_name(&state, &name).await?;
     Ok(Json(repo_view(&state.pool, &row, false).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrub_url_credentials;
+
+    #[test]
+    fn scrub_url_credentials_handles_legal_userinfo_punctuation() {
+        let cases = [
+            (
+                "error sending request for url (https://user:p@ss;w,rd@upstream.example/index/se/rd/serde): connection refused",
+                "error sending request for url (https://upstream.example/index/se/rd/serde): connection refused",
+            ),
+            (
+                "error sending request for url (https://user%40org:p%21ss%3A1@upstream.example:8443/index/): timeout",
+                "error sending request for url (https://upstream.example:8443/index/): timeout",
+            ),
+            (
+                "failed fetching \"http://bot:p'a)s,s!word:2@upstream.example/index/\"",
+                "failed fetching \"http://upstream.example/index/\"",
+            ),
+            (
+                "https://user:p!$&'*+,;=@upstream.example",
+                "https://upstream.example/",
+            ),
+            (
+                "error sending request for url (https://upstream.example/index/serde): 502 Bad Gateway",
+                "error sending request for url (https://upstream.example/index/serde): 502 Bad Gateway",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(scrub_url_credentials(input), expected, "input: {input}");
+        }
+
+        let malformed = scrub_url_credentials(
+            "error sending request for url (https://user:p@ss;w,rd@[::invalid/path): failed",
+        );
+        assert!(!malformed.contains("p@ss"), "{malformed}");
+        assert!(!malformed.contains("w,rd"), "{malformed}");
+        assert!(!malformed.contains("user:"), "{malformed}");
+    }
 }
