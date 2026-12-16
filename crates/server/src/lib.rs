@@ -79,7 +79,39 @@ async fn readyz(State(state): State<AppState>) -> Result<&'static str, AppError>
     Ok("ok")
 }
 
-/// Run the HTTP server until it stops.
+/// Resolves when the process is asked to stop: Ctrl-C, or SIGTERM on Unix.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::warn!(error = %err, "cannot listen for Ctrl-C");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+    tracing::info!("shutting down");
+}
+
+/// Run the HTTP server until it stops. A Ctrl-C or SIGTERM stops it gracefully:
+/// in-flight requests finish and the function returns Ok.
 ///
 /// # Errors
 ///
@@ -92,6 +124,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let state = AppState::new(pool, config)?;
     let listener = tokio::net::TcpListener::bind(listen_addr).await?;
     tracing::info!(%listen_addr, "curator-server listening");
-    axum::serve(listener, build_router(state)).await?;
+    axum::serve(listener, build_router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
 }
