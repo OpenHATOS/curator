@@ -41,11 +41,14 @@ onMounted(load)
 
 const base = computed(() => publicUrl.value ?? window.location.origin)
 
-const registryError = computed(() =>
-  REGISTRY_NAME.test(registryName.value)
-    ? ''
-    : 'Use letters, digits, hyphens or underscores.',
-)
+// Cargo reserves the source name crates-io for crates.io, so a registry with that name would clash with it.
+const registryError = computed(() => {
+  if (!REGISTRY_NAME.test(registryName.value)) return 'Use letters, digits, hyphens or underscores.'
+  if (registryName.value.toLowerCase() === 'crates-io') {
+    return 'crates-io is reserved for crates.io. Choose another name.'
+  }
+  return ''
+})
 
 const snippet = computed(() =>
   buildCargoSnippet({

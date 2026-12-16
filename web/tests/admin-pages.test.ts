@@ -94,6 +94,24 @@ describe('setup page', () => {
   })
 })
 
+describe('setup registry name', () => {
+  it('rejects_crates_io_because_cargo_reserves_that_source_name', async () => {
+    registerEndpoint('/api/v1/admin/repos', () => repos)
+    registerEndpoint('/api/v1/admin/settings', () => ({
+      public_url: null,
+      require_auth_for_read: true,
+    }))
+    const wrapper = await mountSuspended(SetupPage, { route: '/setup' })
+    await vi.waitFor(() => expect(wrapper.find('input[name="registry_name"]').exists()).toBe(true))
+
+    await wrapper.get('input[name="registry_name"]').setValue('crates-io')
+
+    expect(wrapper.text()).toContain('crates-io is reserved for crates.io. Choose another name.')
+    expect(wrapper.text()).not.toContain('[registries.crates-io]')
+    expect(wrapper.text()).not.toContain('replace-with = "crates-io"')
+  })
+})
+
 describe('audit page', () => {
   it('filter_sends_action_and_details_expand', async () => {
     const queries: Record<string, string>[] = []
