@@ -459,7 +459,7 @@ async fn yank_via_virtual_remote_owner_requires_admin(pool: PgPool) {
     let app = spawn(pool.clone()).await;
     point_crates_io(&pool, &upstream, 300).await;
     set_order(&pool, &[CRATES_IO, PRIVATE]).await;
-    let (_, publish_token) = tokens::create(&pool, "pusher", &[Scope::Publish], None)
+    let (_, publish_token) = tokens::create(&pool, None, "pusher", &[Scope::Publish], None)
         .await
         .expect("publish token");
 

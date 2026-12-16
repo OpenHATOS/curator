@@ -14,7 +14,7 @@ use curator_server::{
     settings,
 };
 use futures::future::join_all;
-use reqwest::{StatusCode, header};
+use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use wiremock::{
@@ -30,6 +30,7 @@ use common::{
 const ME: &str = "/api/v1/auth/me";
 const AUDIT: &str = "/api/v1/admin/audit";
 const REPOS: &str = "/api/v1/admin/repos";
+const TOKENS: &str = "/api/v1/admin/tokens";
 const WAIT: Duration = Duration::from_secs(5);
 
 fn gh(app: &TestApp) -> &MockServer {
@@ -82,17 +83,9 @@ async fn age_user(pool: &PgPool, user_id: i64, set: &str) {
 
 /// A token made by `user_id` (or by no one, when `None`).
 async fn token_for(pool: &PgPool, user_id: Option<i64>, scopes: &[Scope]) -> String {
-    let (info, raw) = tokens::create(pool, "ci", scopes, None)
+    let (_, raw) = tokens::create(pool, user_id, "ci", scopes, None)
         .await
         .expect("token");
-    if let Some(user_id) = user_id {
-        sqlx::query("UPDATE api_tokens SET created_by_user_id = $1 WHERE id = $2")
-            .bind(user_id)
-            .bind(info.id)
-            .execute(pool)
-            .await
-            .expect("set creator");
-    }
     raw
 }
 
@@ -805,4 +798,343 @@ async fn audit_count(pool: &PgPool, action: &str) -> i64 {
         .fetch_one(pool)
         .await
         .expect("audit count")
+}
+
+/// Who is calling a token route: a session cookie or a bearer token.
+enum Auth<'a> {
+    Cookie(&'a str),
+    Bearer(&'a str),
+}
+
+/// Sends one request and returns the status and the parsed JSON body (`Null`
+/// for an empty body).
+async fn call(
+    app: &TestApp,
+    auth: Auth<'_>,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = reqwest::Client::new().request(method, format!("{}{path}", app.base));
+    request = match auth {
+        Auth::Cookie(cookie) => request.header(header::COOKIE, format!("curator_session={cookie}")),
+        Auth::Bearer(token) => request.bearer_auth(token),
+    };
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.expect("request");
+    let status = response.status();
+    let text = response.text().await.expect("body");
+    let value = if text.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap_or(Value::String(text))
+    };
+    (status, value)
+}
+
+/// Creates a token as the caller and returns its id and secret.
+async fn create_as(app: &TestApp, cookie: &str, name: &str, scopes: &[&str]) -> (i64, String) {
+    let (status, body) = call(
+        app,
+        Auth::Cookie(cookie),
+        Method::POST,
+        TOKENS,
+        Some(json!({ "name": name, "scopes": scopes })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    (
+        body["info"]["id"].as_i64().expect("id"),
+        body["token"].as_str().expect("secret").to_owned(),
+    )
+}
+
+/// The names of the tokens the caller can list.
+async fn listed_names(app: &TestApp, cookie: &str) -> Vec<String> {
+    let (status, body) = call(app, Auth::Cookie(cookie), Method::GET, TOKENS, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body.as_array()
+        .expect("token list")
+        .iter()
+        .map(|token| token["name"].as_str().expect("name").to_owned())
+        .collect()
+}
+
+#[sqlx::test]
+async fn member_cannot_create_publish_token(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let (_, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+
+    let (status, body) = call(
+        &app,
+        Auth::Cookie(&cookie),
+        Method::POST,
+        TOKENS,
+        Some(json!({ "name": "ci", "scopes": ["read", "publish"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body["errors"][0]["detail"], "members can only create read tokens",
+        "{body}"
+    );
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM api_tokens WHERE name = 'ci'")
+        .fetch_one(&pool)
+        .await
+        .expect("count tokens");
+    assert_eq!(stored, 0, "a refused request stores nothing");
+}
+
+#[sqlx::test]
+async fn member_creates_read_token(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+
+    let (id, secret) = create_as(&app, &cookie, "ci", &["read"]).await;
+    assert_eq!(
+        status_with_token(&app, &secret, REPOS).await,
+        StatusCode::OK,
+        "the member's read token reads"
+    );
+    let creator: Option<i64> =
+        sqlx::query_scalar("SELECT created_by_user_id FROM api_tokens WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("creator");
+    assert_eq!(creator, Some(user_id), "the creator is recorded");
+    let me: Me = reqwest::Client::new()
+        .get(format!("{}{ME}", app.base))
+        .bearer_auth(&secret)
+        .send()
+        .await
+        .expect("me request")
+        .json()
+        .await
+        .expect("me body");
+    assert_eq!(
+        (me.username.as_str(), me.role.as_str(), me.kind.as_str()),
+        ("token:ci", "member", "token"),
+        "a token's role label is its creator's role"
+    );
+}
+
+#[sqlx::test]
+async fn member_lists_only_own_tokens(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
+    create_as(&app, &owner, "octo-ci", &["read", "publish"]).await;
+    create_as(&app, &member, "mona-ci", &["read"]).await;
+    let (_, admin) = call(
+        &app,
+        Auth::Bearer(&app.admin_token),
+        Method::POST,
+        TOKENS,
+        Some(json!({ "name": "from-admin", "scopes": ["read"] })),
+    )
+    .await;
+    assert_eq!(admin["info"]["created_by"], "admin");
+
+    assert_eq!(
+        listed_names(&app, &member).await,
+        vec!["mona-ci".to_owned()],
+        "a member sees only the tokens it created"
+    );
+    let owner_view = listed_names(&app, &owner).await;
+    for name in ["octo-ci", "mona-ci", "from-admin"] {
+        assert!(owner_view.contains(&name.to_owned()), "owner sees {name}");
+    }
+}
+
+#[sqlx::test]
+async fn member_cannot_revoke_others(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (owners_id, owners_secret) = create_as(&app, &owner, "octo-ci", &["read"]).await;
+    let (own_id, own_secret) = create_as(&app, &member, "mona-ci", &["read"]).await;
+
+    let (status, body) = call(
+        &app,
+        Auth::Cookie(&member),
+        Method::DELETE,
+        &format!("{TOKENS}/{owners_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        status_with_token(&app, &owners_secret, REPOS).await,
+        StatusCode::OK,
+        "the other user's token still works"
+    );
+
+    let (status, _) = call(
+        &app,
+        Auth::Cookie(&member),
+        Method::DELETE,
+        &format!("{TOKENS}/{own_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        status_with_token(&app, &own_secret, REPOS).await,
+        StatusCode::UNAUTHORIZED,
+        "a member's own token is revoked"
+    );
+}
+
+#[sqlx::test]
+async fn token_capped_by_creator_role(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 1, "admin").await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, token) = create_as(&app, &cookie, "ci", &["read", "publish"]).await;
+    assert!(
+        publish(&app, "private", "demo", "0.1.0", "[]", &token)
+            .await
+            .status()
+            .is_success(),
+        "the owner's publish token publishes before the demotion"
+    );
+
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours'",
+    )
+    .await;
+    mock_github_set_role(github, "acme", "member").await;
+
+    assert_eq!(
+        publish(&app, "private", "demo", "0.2.0", "[]", &token)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+        "the publish scope follows the creator's current role"
+    );
+    assert_eq!(
+        status_with_token(&app, &token, REPOS).await,
+        StatusCode::OK,
+        "the read scope stays"
+    );
+}
+
+#[sqlx::test]
+async fn token_of_removed_creator_forbidden(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "mona", 2, "none").await;
+    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let (_, token) = create_as(&app, &cookie, "ci", &["read"]).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours'",
+    )
+    .await;
+
+    assert_eq!(
+        status_with_token(&app, &token, REPOS).await,
+        StatusCode::FORBIDDEN,
+        "a token whose creator has no access is refused"
+    );
+}
+
+#[sqlx::test]
+async fn token_info_shows_creator(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, member) = insert_github_user(&pool, "mona", Role::Member).await;
+    create_as(&app, &owner, "octo-ci", &["read"]).await;
+    let (_, created) = call(
+        &app,
+        Auth::Cookie(&owner),
+        Method::POST,
+        TOKENS,
+        Some(json!({ "name": "octo-two", "scopes": ["read"] })),
+    )
+    .await;
+    assert_eq!(created["info"]["created_by"], "octo", "{created}");
+    create_as(&app, &member, "mona-ci", &["read"]).await;
+
+    let (status, listed) = call(
+        &app,
+        Auth::Bearer(&app.admin_token),
+        Method::GET,
+        TOKENS,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let creators: Vec<(String, Value)> = listed
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|token| {
+            (
+                token["name"].as_str().expect("name").to_owned(),
+                token["created_by"].clone(),
+            )
+        })
+        .collect();
+    assert!(
+        creators.contains(&("octo-ci".into(), json!("octo"))),
+        "{creators:?}"
+    );
+    assert!(
+        creators.contains(&("mona-ci".into(), json!("mona"))),
+        "{creators:?}"
+    );
+}
+
+#[sqlx::test]
+async fn token_made_by_token_keeps_creator(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 1, "admin").await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let (_, minter) = create_as(&app, &cookie, "minter", &["admin"]).await;
+    let (_, reader) = create_as(&app, &cookie, "reader", &["read"]).await;
+
+    // The owner's admin token mints a publish token. It is recorded under the
+    // owner, not left without a creator, so the demotion caps it too.
+    let (status, created) = call(
+        &app,
+        Auth::Bearer(&minter),
+        Method::POST,
+        TOKENS,
+        Some(json!({ "name": "child", "scopes": ["read", "publish"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["info"]["created_by"], "octo");
+    let child = created["token"].as_str().expect("secret").to_owned();
+
+    let (status, body) = call(&app, Auth::Bearer(&reader), Method::GET, TOKENS, None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a read token manages nothing: {body}"
+    );
+
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours'",
+    )
+    .await;
+    mock_github_set_role(github, "acme", "member").await;
+    assert_eq!(
+        publish(&app, "private", "demo", "0.1.0", "[]", &child)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+        "the minted token loses publish when its creator is demoted"
+    );
+    assert_eq!(status_with_token(&app, &child, REPOS).await, StatusCode::OK);
 }

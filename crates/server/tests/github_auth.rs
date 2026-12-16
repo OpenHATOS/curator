@@ -7,7 +7,7 @@ use curator_core::{
     scope::Scope,
 };
 use curator_server::{
-    auth::{Role, session, tokens, users},
+    auth::{Role, session, sha256_hex, tokens, users},
     github::{challenge_for, crypto::Sealer},
 };
 use reqwest::{Method, StatusCode, header};
@@ -119,12 +119,9 @@ async fn member_session_forbidden_on_writes_audit_settings(pool: PgPool) {
     let (status, _) = get_as(&app, &cookie, "/api/v1/admin/settings").await;
     assert_eq!(status, StatusCode::FORBIDDEN, "settings");
 
-    let (status, _) = get_as(&app, &cookie, "/api/v1/admin/tokens").await;
-    assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "token list keeps admin scope"
-    );
+    let (status, listed) = get_as(&app, &cookie, "/api/v1/admin/tokens").await;
+    assert_eq!(status, StatusCode::OK, "a member lists its own tokens");
+    assert_eq!(listed, json!([]), "and has created none");
 
     let repos: i64 = sqlx::query_scalar("SELECT count(*) FROM repositories WHERE name = 'nope'")
         .fetch_one(&pool)
@@ -214,7 +211,7 @@ async fn me_reports_role_and_kind(pool: PgPool) {
         "password admin"
     );
 
-    let (_, token) = tokens::create(&pool, "ci", &[Scope::Read], None)
+    let (_, token) = tokens::create(&pool, None, "ci", &[Scope::Read], None)
         .await
         .unwrap();
     let me: Me = client
@@ -271,9 +268,16 @@ async fn migration_keeps_password_admin_tokens(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let (_, token) = tokens::create(&pool, "old-token", &[Scope::Admin], None)
-        .await
-        .unwrap();
+    // Written as migration 0001 leaves the table: there is no creator column yet.
+    let token = "cur_old-token-from-0001";
+    sqlx::query(
+        "INSERT INTO api_tokens (name, token_hash, scopes) \
+         VALUES ('old-token', $1, ARRAY['admin'])",
+    )
+    .bind(sha256_hex(token))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO sessions (id, admin_id, expires_at) \
          VALUES ('old-session', (SELECT id FROM admin_user), now() + interval '1 day')",
@@ -285,7 +289,7 @@ async fn migration_keeps_password_admin_tokens(pool: PgPool) {
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     assert!(
-        tokens::verify(&pool, &token).await.unwrap().is_some(),
+        tokens::verify(&pool, token).await.unwrap().is_some(),
         "existing tokens keep working"
     );
     let admins: i64 =

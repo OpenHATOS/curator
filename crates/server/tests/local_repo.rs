@@ -194,7 +194,7 @@ async fn yank_and_unyank(pool: PgPool) {
     let client = reqwest::Client::new();
     let response = publish(&app, "private", "demo", "0.1.0", NO_DEPS, &app.admin_token).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let (_, read_token) = tokens::create(&pool, "reader", &[Scope::Read], None)
+    let (_, read_token) = tokens::create(&pool, None, "reader", &[Scope::Read], None)
         .await
         .expect("read token");
     let yank_url = format!("{}/r/private/api/v1/crates/demo/0.1.0/yank", app.base);

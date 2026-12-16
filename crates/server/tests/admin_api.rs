@@ -602,7 +602,7 @@ async fn admin_routes_require_admin(pool: PgPool) {
     let anonymous = client.get(&url).send().await.expect("anonymous");
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
-    let (_, read_only) = tokens::create(&pool, "reader", &[Scope::Read], None)
+    let (_, read_only) = tokens::create(&pool, None, "reader", &[Scope::Read], None)
         .await
         .expect("read token");
     let read = client
@@ -626,7 +626,7 @@ async fn admin_routes_require_admin(pool: PgPool) {
 #[sqlx::test]
 async fn read_scope_reads_but_cannot_audit_or_settings(pool: PgPool) {
     let app = spawn(pool.clone()).await;
-    let (_, read_only) = tokens::create(&pool, "reader", &[Scope::Read], None)
+    let (_, read_only) = tokens::create(&pool, None, "reader", &[Scope::Read], None)
         .await
         .expect("read token");
     let client = reqwest::Client::new();
@@ -701,4 +701,49 @@ async fn wrong_method_on_admin_route_is_a_json_405(pool: PgPool) {
         json!("method not allowed"),
         "{body}"
     );
+}
+
+#[sqlx::test]
+async fn null_creator_token_unchanged(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let (status, created) = send(
+        &app,
+        Method::POST,
+        "/api/v1/admin/tokens",
+        Some(json!({ "name": "legacy", "scopes": ["admin"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["info"]["created_by"], "admin");
+    let secret = created["token"].as_str().expect("token").to_owned();
+    let creator: Option<i64> =
+        sqlx::query_scalar("SELECT created_by_user_id FROM api_tokens WHERE id = $1")
+            .bind(created["info"]["id"].as_i64().expect("id"))
+            .fetch_one(&pool)
+            .await
+            .expect("creator");
+    assert_eq!(creator, None, "the password admin's tokens have no creator");
+
+    let response = reqwest::Client::new()
+        .get(format!("{}/api/v1/admin/audit", app.base))
+        .bearer_auth(&secret)
+        .send()
+        .await
+        .expect("audit request");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "a NULL-creator admin token keeps admin"
+    );
+
+    let (_, read_only) = tokens::create(&pool, None, "old-read", &[Scope::Read], None)
+        .await
+        .expect("token made before GitHub sign-in");
+    let response = reqwest::Client::new()
+        .get(format!("{}/api/v1/admin/repos", app.base))
+        .bearer_auth(&read_only)
+        .send()
+        .await
+        .expect("repos request");
+    assert_eq!(response.status(), StatusCode::OK, "NULL-creator read token");
 }

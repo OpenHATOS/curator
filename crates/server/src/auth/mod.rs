@@ -87,6 +87,10 @@ pub struct Principal {
     /// The `users` row of a GitHub user. `None` for the password admin and
     /// for tokens.
     pub user_id: Option<i64>,
+    /// For a token, the `users` row of the GitHub user who created it. `None`
+    /// for a token with no creator. Kept apart from `user_id`, which stays
+    /// `None` for tokens.
+    pub token_creator: Option<i64>,
     pub role: Role,
     pub kind: PrincipalKind,
 }
@@ -99,6 +103,7 @@ impl Principal {
             actor: "admin".to_owned(),
             scopes: Role::Owner.allowed_scopes().to_vec(),
             user_id: None,
+            token_creator: None,
             role: Role::Owner,
             kind: PrincipalKind::Password,
         }
@@ -121,6 +126,7 @@ impl Principal {
             actor: format!("github:{login}"),
             scopes: role.allowed_scopes().to_vec(),
             user_id: Some(user_id),
+            token_creator: None,
             role,
             kind: PrincipalKind::Github,
         }
@@ -134,8 +140,20 @@ impl Principal {
             actor: format!("token:{name}"),
             scopes,
             user_id: None,
+            token_creator: None,
             role: Role::Owner,
             kind: PrincipalKind::Token,
+        }
+    }
+
+    /// The `users` row that tokens made by this caller are recorded under: the
+    /// caller's own row for a GitHub user, the token's creator for a token, and
+    /// none for the password admin.
+    #[must_use]
+    pub const fn creator_user_id(&self) -> Option<i64> {
+        match self.kind {
+            PrincipalKind::Token => self.token_creator,
+            PrincipalKind::Github | PrincipalKind::Password => self.user_id,
         }
     }
 }

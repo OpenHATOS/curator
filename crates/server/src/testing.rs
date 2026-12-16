@@ -131,7 +131,7 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         .await;
     point_crates_io_at(&pool, &upstream).await;
 
-    let (_, admin_token) = tokens::create(&pool, "test-admin", &[Scope::Admin], None)
+    let (_, admin_token) = tokens::create(&pool, None, "test-admin", &[Scope::Admin], None)
         .await
         .expect("admin token");
 

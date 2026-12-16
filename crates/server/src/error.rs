@@ -25,6 +25,8 @@ pub enum AppError {
         login_url: String,
     },
     Forbidden,
+    /// A 403 whose detail says why.
+    ForbiddenWith(String),
     MethodNotAllowed(String),
     Conflict(String),
     PayloadTooLarge,
@@ -39,7 +41,7 @@ impl AppError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized | Self::UnauthorizedCargo { .. } => StatusCode::UNAUTHORIZED,
-            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Forbidden | Self::ForbiddenWith(_) => StatusCode::FORBIDDEN,
             Self::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -56,7 +58,8 @@ impl AppError {
             | Self::Conflict(m)
             | Self::MethodNotAllowed(m)
             | Self::BadGateway(m)
-            | Self::Unavailable(m) => m.clone(),
+            | Self::Unavailable(m)
+            | Self::ForbiddenWith(m) => m.clone(),
             Self::Unauthorized | Self::UnauthorizedCargo { .. } => "unauthorized".into(),
             Self::Forbidden => "forbidden".into(),
             Self::PayloadTooLarge => "crate file exceeds the publish size limit".into(),

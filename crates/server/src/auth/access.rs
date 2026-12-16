@@ -140,6 +140,10 @@ pub async fn token_principal(state: &AppState, verified: Verified) -> Result<Pri
         principal,
         created_by_user_id,
     } = verified;
+    let principal = Principal {
+        token_creator: created_by_user_id,
+        ..principal
+    };
     let Some(user_id) = created_by_user_id else {
         return Ok(principal);
     };
