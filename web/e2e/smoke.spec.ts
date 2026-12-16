@@ -20,6 +20,11 @@ function warning(page: Page): Locator {
 
 async function signIn(page: Page) {
   await page.goto('/login')
+  const disclosure = page.getByText('Sign in with the admin password')
+  await expect(disclosure).toBeVisible()
+  if (!(await page.getByLabel('Username').isVisible())) {
+    await disclosure.click()
+  }
   await page.getByLabel('Username').fill('admin')
   await page.getByLabel('Password').fill(ADMIN_PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
@@ -83,4 +88,21 @@ test('admin smoke: dashboard, precedence, setup, logout', async ({ page, baseURL
   await expect(page).toHaveURL(/\/login/)
 
   expect(thirdParty).toEqual([])
+})
+
+test('github sign-in', async ({ page }) => {
+  await page.goto('/login')
+  await page.getByRole('link', { name: 'Sign in with GitHub' }).click()
+
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+  await expect(page.getByText('Signed in as stub-owner', { exact: true })).toBeVisible()
+  await expect(page.getByText('Role: owner', { exact: true })).toBeVisible()
+
+  // Reload to prove the session cookie survived the cross-site callback.
+  await page.reload()
+  await expect(page).toHaveURL('/')
+  await expect(page.getByText('Signed in as stub-owner', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('Repositories', { exact: true }).locator('xpath=following-sibling::p[1]'),
+  ).toHaveText('3')
 })

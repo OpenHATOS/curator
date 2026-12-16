@@ -49,12 +49,48 @@ container image builds it into `/app/ui`.
   static build to `web/.output/public`.
 - `just web-e2e` builds the UI, starts `curator-server` on `127.0.0.1:18090`
   with a fresh `curator_web_e2e` database, and runs the Playwright smoke test
-  in `web/e2e` against it. It needs `just db-up` and the Chromium browser from
-  `npx playwright install chromium`.
+  in `web/e2e` against it. It needs `just db-up` and the Chromium and Firefox
+  browsers from `npx playwright install chromium firefox`.
 
 Sign in as `admin`. The password is `admin_password` from the config file, or
 `CURATOR_ADMIN_PASSWORD`, which takes precedence. The `admin` user is created
 only once. Changing the setting later does not change an existing admin user.
+
+## GitHub sign-in
+
+Curator can sign users in with a GitHub App and authorize them from their
+membership in one GitHub organization: org owners get full `owner` access
+(read, publish, admin), other active org members get `member` access (read
+only), and everyone else is refused. Set `public_url` (in the config file or
+in admin settings) before using GitHub sign-in.
+
+### GitHub App setup
+
+1. Org settings → Developer settings → GitHub Apps → New.
+2. Callback URL: `<public_url>/api/v1/auth/github/callback`.
+3. Turn on "Expire user authorization tokens". Do not turn on "Request user
+   authorization during installation".
+4. Webhook: off.
+5. Permissions: Organization → **Members: Read-only**. Nothing else.
+6. Install the app on the org. Generate a client secret.
+7. Put the client ID, client secret and org into curator's config.
+
+### Configuration
+
+```toml
+[github]
+client_id = "Iv23li..."              # or CURATOR_GITHUB_CLIENT_ID
+client_secret = "..."                # or CURATOR_GITHUB_CLIENT_SECRET
+org = "OpenHATOS"                    # or CURATOR_GITHUB_ORG
+# role_check_interval_secs = 3600    # or CURATOR_GITHUB_ROLE_CHECK_INTERVAL_SECS
+# outage_grace_secs = 86400          # or CURATOR_GITHUB_OUTAGE_GRACE_SECS
+# web_url = "https://github.com"     # or CURATOR_GITHUB_WEB_URL
+# api_url = "https://api.github.com" # or CURATOR_GITHUB_API_URL
+```
+
+While GitHub is unreachable, read access never expires, whereas publish and
+admin access expire `outage_grace_secs` (default 86400 seconds) after the last
+successful check.
 
 ## Cargo setup
 
