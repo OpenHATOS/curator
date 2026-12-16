@@ -112,36 +112,35 @@ fn save_to(path: &Path, url: &Url, token: Option<&str>) -> anyhow::Result<()> {
         token: token.map(str::to_owned),
     };
     let text = toml::to_string(&file).context("cannot encode the config file")?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    }
-    write_private(path, text.as_bytes())
+    let dir = path.parent().context("config path has no directory")?;
+    create_private_dir(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    write_atomically(dir, path, text.as_bytes())
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
 }
 
-/// Writes a file that only its owner can read. The mode is set on the open
-/// file as well, so a file that already existed is tightened too.
-#[cfg(unix)]
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    use std::{
-        fs::OpenOptions,
-        os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    };
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents)
+/// Creates the directory, and its missing parents, for only its owner to
+/// use. The mode applies to directories this call creates, not to existing ones.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
 }
 
-#[cfg(not(unix))]
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    fs::write(path, contents)
+/// Writes `contents` to a temporary file in `dir`, then renames it over
+/// `path`. A reader sees the old file or the new one, never a partial write.
+/// The temporary file is created with mode 0600 on Unix.
+fn write_atomically(dir: &Path, path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(contents)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|err| err.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -274,6 +273,58 @@ mod tests {
             let mode = fs::metadata(&path).expect("metadata").permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_creates_a_private_directory_and_leaves_no_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config_dir = dir.path().join("curator");
+        let path = config_dir.join("config.toml");
+        let url = Url::parse("https://curator.example/").expect("url");
+
+        save_to(&path, &url, Some("secret-token")).expect("save");
+
+        let mode = fs::metadata(&config_dir)
+            .expect("directory metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", config_dir.display());
+        let mut names: Vec<String> = fs::read_dir(&config_dir)
+            .expect("read directory")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["config.toml"],
+            "no temporary file may be left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_replaces_a_loose_file_with_a_private_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_config(dir.path(), "url = \"http://old.example\"\n");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("loosen");
+        let url = Url::parse("https://new.example/").expect("url");
+
+        save_to(&path, &url, Some("new-token")).expect("save");
+
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let (loaded, token) = resolve(None, None, env_of(&[]), Some(path.as_path())).expect("load");
+        assert_eq!(loaded, url);
+        assert_eq!(token.as_deref(), Some("new-token"));
     }
 
     #[test]

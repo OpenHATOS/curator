@@ -16,11 +16,11 @@ directories = "6.0.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "query"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+tempfile = "3.27.0"
 toml = "1.2.3"
 url = "2.5.9"
 
 [dev-dependencies]
 curator-server = { path = "../server", features = ["testing"] }
 sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros", "chrono"] }
-tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
