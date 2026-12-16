@@ -289,6 +289,31 @@ async fn unreachable_server_message(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../server/migrations")]
+async fn unreachable_message_hides_the_password(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let url = format!("http://user:hunter2@127.0.0.1:{port}");
+
+    let out = harness
+        .exec(&url, Some(&harness.app.admin_token), &["status"], &[])
+        .await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.starts_with(&format!(
+            "error: cannot reach curator at http://127.0.0.1:{port}/: "
+        )),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("hunter2"), "{}", out.stderr);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
 async fn unauthorized_hint(pool: PgPool) {
     let harness = Harness::new(pool).await;
 

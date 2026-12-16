@@ -48,7 +48,7 @@ pub struct Client {
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
-            .field("base", &self.base.as_str())
+            .field("base", &error::redacted_url(&self.base))
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("cookie", &self.cookie.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
@@ -141,7 +141,7 @@ impl Client {
 
     fn unreachable(&self, source: reqwest::Error) -> ClientError {
         ClientError::Unreachable {
-            url: self.base.to_string(),
+            url: error::redacted_url(&self.base),
             source,
         }
     }

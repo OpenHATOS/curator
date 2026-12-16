@@ -4,6 +4,7 @@
 use std::{error::Error as StdError, fmt};
 
 use serde::Deserialize;
+use url::Url;
 
 /// A failed call to the admin API.
 #[derive(Debug)]
@@ -41,6 +42,16 @@ impl StdError for ClientError {
             _ => None,
         }
     }
+}
+
+/// The URL text with its username and password removed, so an error message
+/// or a debug print never shows a credential.
+pub(crate) fn redacted_url(url: &Url) -> String {
+    let mut clean = url.clone();
+    // Clearing the userinfo of an http(s) URL cannot fail, so the results are ignored.
+    let _ = clean.set_username("");
+    let _ = clean.set_password(None);
+    clean.to_string()
 }
 
 /// The innermost cause, which is the useful part (`Connection refused ...`).
@@ -86,6 +97,15 @@ pub(crate) fn api_detail(status: u16, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacted_url_drops_userinfo_and_keeps_the_rest() {
+        let url = Url::parse("https://user:secret@registry.example:8443/curator/").expect("url");
+        assert_eq!(redacted_url(&url), "https://registry.example:8443/curator/");
+
+        let plain = Url::parse("http://127.0.0.1:8080/").expect("url");
+        assert_eq!(redacted_url(&plain), "http://127.0.0.1:8080/");
+    }
 
     #[test]
     fn detail_joins_every_error_item() {
