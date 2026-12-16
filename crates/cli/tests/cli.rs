@@ -1,0 +1,376 @@
+//! Runs the `curator` binary against a real server spawned by the `testing`
+//! harness. Each test has its own database and its own HOME, so no test sees
+//! another's config file.
+
+use std::{net::TcpListener, path::Path};
+
+use assert_cmd::Command;
+use curator_client::Client;
+use curator_core::{
+    api::{CreateToken, Repo},
+    scope::Scope,
+};
+use curator_server::testing::{TestApp, spawn};
+use sqlx::PgPool;
+use tempfile::TempDir;
+use url::Url;
+
+struct Harness {
+    app: TestApp,
+    home: TempDir,
+}
+
+struct Out {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Harness {
+    async fn new(pool: PgPool) -> Self {
+        Self {
+            app: spawn(pool).await,
+            home: tempfile::tempdir().expect("temp home"),
+        }
+    }
+
+    /// Runs `curator` against the test server with its admin token.
+    async fn run(&self, args: &[&str]) -> Out {
+        self.exec(&self.app.base, Some(&self.app.admin_token), args, &[])
+            .await
+    }
+
+    /// Runs `curator` with an explicit URL and token. `None` for the token
+    /// removes `CURATOR_TOKEN`, so only the config file can supply one.
+    async fn exec(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        args: &[&str],
+        extra_env: &[(&str, &str)],
+    ) -> Out {
+        let home = self.home.path().to_path_buf();
+        let url = url.to_owned();
+        let token = token.map(str::to_owned);
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let extra_env: Vec<(String, String)> = extra_env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            let mut cmd = Command::cargo_bin("curator").expect("curator binary");
+            cmd.env("CURATOR_URL", &url)
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env_remove("CURATOR_TOKEN")
+                .env_remove("CURATOR_PASSWORD")
+                .args(&args)
+                .write_stdin("");
+            if let Some(token) = token {
+                cmd.env("CURATOR_TOKEN", token);
+            }
+            for (key, value) in &extra_env {
+                cmd.env(key, value);
+            }
+            let output = cmd.output().expect("run curator");
+            Out {
+                code: output.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }
+        })
+        .await
+        .expect("curator task")
+    }
+
+    fn config_file(&self) -> std::path::PathBuf {
+        self.home.path().join(".config/curator/config.toml")
+    }
+}
+
+/// The members of a virtual repo, in order, read through the JSON output.
+async fn members_of(harness: &Harness, name: &str) -> Vec<String> {
+    let out = harness.run(&["--json", "virtual", "members", name]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let repo: Repo = serde_json::from_str(&out.stdout).expect("repo JSON");
+    repo.members
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn repo_list_table(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness.run(&["repo", "list"]).await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("crates-io"), "{}", out.stdout);
+    assert!(out.stdout.contains("virtual"), "{}", out.stdout);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn repo_list_json_parses(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness.run(&["--json", "repo", "list"]).await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let repos: Vec<Repo> = serde_json::from_str(&out.stdout).expect("Vec<Repo> JSON");
+    assert!(repos.iter().any(|repo| repo.name == "rust"));
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn virtual_order_and_warning(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness
+        .run(&["virtual", "order", "rust", "crates-io", "private"])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stdout
+            .contains("warning: remote \"crates-io\" ranks above local \"private\""),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(members_of(&harness, "rust").await, ["crates-io", "private"]);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn virtual_order_unknown_member(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness.run(&["virtual", "order", "rust", "nope"]).await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(out.stderr.starts_with("error: "), "{}", out.stderr);
+    assert!(out.stderr.contains("does not exist"), "{}", out.stderr);
+    assert!(out.stderr.contains("nope"), "{}", out.stderr);
+    // The rejected order was not applied.
+    assert_eq!(members_of(&harness, "rust").await, ["private", "crates-io"]);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn token_create_prints_token_once(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness
+        .run(&["token", "create", "ci", "--scope", "read"])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let secrets: Vec<&str> = out
+        .stdout
+        .split_whitespace()
+        .filter(|word| word.starts_with("cur_"))
+        .collect();
+    assert_eq!(secrets.len(), 1, "{}", out.stdout);
+    let body = &secrets[0]["cur_".len()..];
+    assert!(
+        body.len() == 40 && body.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+        "{}",
+        secrets[0]
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn setup_snippet(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness.run(&["setup", "rust"]).await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let base = &harness.app.base;
+    assert!(
+        out.stdout.contains(&format!("sparse+{base}/r/rust/index/")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("replace-with = \"curator\""),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.contains("--registry"), "{}", out.stdout);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn unreachable_server_message(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    // Bind and drop a port so nothing listens on it.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+
+    let out = harness
+        .exec(&url, Some(&harness.app.admin_token), &["status"], &[])
+        .await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(out.stdout.is_empty(), "{}", out.stdout);
+    assert!(
+        out.stderr
+            .starts_with(&format!("error: cannot reach curator at {url}/: ")),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn unauthorized_hint(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness
+        .exec(&harness.app.base, None, &["repo", "list"], &[])
+        .await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr
+            .contains("error: unauthorized (run `curator login`)"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn forbidden_hint(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let admin = Client::new(
+        Url::parse(&harness.app.base).expect("base URL"),
+        Some(harness.app.admin_token.clone()),
+    );
+    let reader = admin
+        .create_token(&CreateToken {
+            name: "reader".into(),
+            scopes: vec![Scope::Read],
+            expires_at: None,
+        })
+        .await
+        .expect("read token");
+
+    let out = harness
+        .exec(
+            &harness.app.base,
+            Some(&reader.token),
+            &["repo", "list"],
+            &[],
+        )
+        .await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.contains("error: token lacks admin scope"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn login_writes_config(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let base = harness.app.base.clone();
+
+    let out = harness
+        .exec(
+            &base,
+            None,
+            &["login"],
+            &[("CURATOR_PASSWORD", "test-pass")],
+        )
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("logged in to"), "{}", out.stdout);
+    assert_private(&harness.config_file());
+
+    // The stored token is enough on its own.
+    let status = harness.exec(&base, None, &["status"], &[]).await;
+    assert_eq!(status.code, 0, "{}", status.stderr);
+    assert!(status.stdout.contains("repos:"), "{}", status.stdout);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn login_wrong_password(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let base = harness.app.base.clone();
+
+    let out = harness
+        .exec(&base, None, &["login"], &[("CURATOR_PASSWORD", "wrong")])
+        .await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr.contains("error: invalid username or password"),
+        "{}",
+        out.stderr
+    );
+    assert!(!harness.config_file().exists());
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn repo_delete_refuses_without_yes(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness.run(&["repo", "delete", "private"]).await;
+
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        out.stderr
+            .contains("error: refusing without --yes (stdin is not a terminal)"),
+        "{}",
+        out.stderr
+    );
+    // Nothing was deleted.
+    let repos = harness.run(&["repo", "list"]).await;
+    assert!(repos.stdout.contains("private"), "{}", repos.stdout);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn repo_create_virtual_applies_members_then_target(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness
+        .run(&[
+            "repo",
+            "create",
+            "team",
+            "--kind",
+            "virtual",
+            "--members",
+            "private,crates-io",
+            "--publish-target",
+            "private",
+        ])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(members_of(&harness, "team").await, ["private", "crates-io"]);
+    let shown = harness.run(&["--json", "repo", "show", "team"]).await;
+    let repo: Repo = serde_json::from_str(&shown.stdout).expect("repo JSON");
+    let target = repo
+        .virtual_
+        .and_then(|settings| settings.default_publish_target);
+    assert_eq!(target.as_deref(), Some("private"));
+}
+
+/// The file holds a token, so only its owner may read it.
+#[cfg(unix)]
+fn assert_private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    assert!(path.exists(), "{} missing", path.display());
+    let mode = std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "{}", path.display());
+}
+
+#[cfg(not(unix))]
+fn assert_private(path: &Path) {
+    assert!(path.exists(), "{} missing", path.display());
+}
