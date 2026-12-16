@@ -61,6 +61,8 @@ async function openCreate(sent: unknown[]) {
   return wrapper
 }
 
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount()
 })
@@ -106,5 +108,44 @@ describe('tokens page', () => {
       scopes: ['read'],
       expires_at: '2027-03-31T23:59:59Z',
     })
+  })
+
+  it('revoke_sends_nothing_until_the_name_is_typed_and_cancel_sends_nothing', async () => {
+    const deletes: string[] = []
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/admin/tokens', () => [info])
+    registerEndpoint('/api/v1/admin/tokens/7', {
+      method: 'DELETE',
+      handler: (event) => {
+        deletes.push('DELETE')
+        setResponseStatus(event, 204)
+        return null
+      },
+    })
+    const wrapper = await mountSuspended(TokensPage, { route: '/tokens' })
+    mounted.push(wrapper)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('ci'))
+
+    wrapper.get('button[aria-label="Revoke ci"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+    expect(deletes).toEqual([])
+
+    await button('Cancel')?.click()
+    await pause(50)
+    expect(deletes).toEqual([])
+
+    wrapper.get('button[aria-label="Revoke ci"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+    fill('input[name="confirm"]', 'c')
+    await pause(10)
+    expect(button('Revoke token')?.disabled).toBe(true)
+    await button('Revoke token')?.click()
+    await pause(50)
+    expect(deletes).toEqual([])
+
+    fill('input[name="confirm"]', 'ci')
+    await vi.waitFor(() => expect(button('Revoke token')?.disabled).toBe(false))
+    await button('Revoke token')?.click()
+    await vi.waitFor(() => expect(deletes).toEqual(['DELETE']))
   })
 })
