@@ -9,7 +9,7 @@ use curator_core::{api::RepoKind, index::render_index_file, name::parse_index_pa
 
 use super::{repo_named, require_read_cargo, settings_and_base};
 use crate::{
-    auth::{MaybePrincipal, sha256_hex},
+    auth::{ReadPrincipal, sha256_hex},
     error::AppError,
     repos::{IndexAnswer, local, remote, virtual_},
     state::AppState,
@@ -19,7 +19,7 @@ pub async fn index(
     State(state): State<AppState>,
     Path((repo_name, path)): Path<(String, String)>,
     headers: HeaderMap,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Response, AppError> {
     let (settings, base) = settings_and_base(&state, &headers).await?;
     let Some(name) = parse_index_path(&path) else {

@@ -11,7 +11,7 @@ use axum::{
 use curator_core::api::{RepoKind, ResolveResult};
 
 use super::{crate_name_lower, internal, reader, repo_by_name};
-use crate::{auth::MaybePrincipal, error::AppError, repos::virtual_, state::AppState};
+use crate::{auth::ReadPrincipal, error::AppError, repos::virtual_, state::AppState};
 
 /// Asks every member of a virtual repo, so the members after the decisive one
 /// are reported too.
@@ -31,7 +31,7 @@ use crate::{auth::MaybePrincipal, error::AppError, repos::virtual_, state::AppSt
 )]
 pub async fn resolve(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
     Path((virtual_name, crate_name)): Path<(String, String)>,
 ) -> Result<Json<ResolveResult>, AppError> {
     reader(&principal)?;

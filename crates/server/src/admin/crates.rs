@@ -17,7 +17,7 @@ use sqlx::FromRow;
 
 use super::{admin_actor, crate_name_lower, internal, reader, repo_by_name, window};
 use crate::{
-    auth::MaybePrincipal,
+    auth::{MaybePrincipal, ReadPrincipal},
     error::AppError,
     repos::{
         IndexAnswer, local, member_index,
@@ -55,7 +55,7 @@ pub struct ListCratesParams {
 )]
 pub async fn list_crates(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
     Query(params): Query<ListCratesParams>,
 ) -> Result<Json<Page<CrateSummary>>, AppError> {
     reader(&principal)?;
@@ -197,7 +197,7 @@ struct VersionRow {
 )]
 pub async fn crate_detail(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
     Path((name, crate_name)): Path<(String, String)>,
 ) -> Result<Json<CrateDetail>, AppError> {
     reader(&principal)?;

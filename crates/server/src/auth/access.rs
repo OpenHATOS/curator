@@ -70,12 +70,18 @@ impl EffectiveRole {
 }
 
 /// The access of a GitHub user now. A stale role may start a background check;
-/// a role that can no longer be used waits for one (at most 5 s).
+/// a role that can no longer be used waits for one (at most 5 s). When
+/// `need_elevated` is false, an expired elevated grant does not block usable
+/// read access behind a GitHub wait, while checks older than 24 h still wait.
 ///
 /// # Errors
 ///
 /// Returns `Internal` when the user row cannot be read.
-pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, AppError> {
+pub async fn effective(
+    state: &AppState,
+    user_id: i64,
+    need_elevated: bool,
+) -> Result<EffectiveRole, AppError> {
     // Without GitHub configured no check can run, so GitHub users have no
     // access (ruling R11).
     let (Some(_), Some(cfg)) = (state.github.as_ref(), state.config.enabled_github()) else {
@@ -94,7 +100,7 @@ pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, 
         if !authority_matches || stored.role_checked_at <= now - interval {
             let very_stale = stored.role_checked_at <= now - VERY_STALE;
             let elevated_lapsed =
-                stored.role == "owner" && stored.last_ok_check_at <= now - grace;
+                need_elevated && stored.role == "owner" && stored.last_ok_check_at <= now - grace;
             if !authority_matches || very_stale || elevated_lapsed {
                 wait_for_check(state, user_id).await;
                 row = load(state, user_id).await?;
@@ -125,11 +131,12 @@ pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, 
 pub async fn session_principal(
     state: &AppState,
     principal: Principal,
+    need_elevated: bool,
 ) -> Result<Option<Principal>, AppError> {
     let Some(user_id) = principal.user_id else {
         return Ok(Some(principal));
     };
-    let access = effective(state, user_id).await?;
+    let access = effective(state, user_id, need_elevated).await?;
     Ok(access.role().map(|role| Principal {
         scopes: access.scopes().to_vec(),
         role,
@@ -145,7 +152,11 @@ pub async fn session_principal(
 /// # Errors
 ///
 /// Returns `Internal` when the creator's row cannot be read.
-pub async fn token_principal(state: &AppState, verified: Verified) -> Result<Principal, AppError> {
+pub async fn token_principal(
+    state: &AppState,
+    verified: Verified,
+    need_elevated: bool,
+) -> Result<Principal, AppError> {
     let Verified {
         principal,
         created_by_user_id,
@@ -157,7 +168,10 @@ pub async fn token_principal(state: &AppState, verified: Verified) -> Result<Pri
     let Some(user_id) = created_by_user_id else {
         return Ok(principal);
     };
-    let creator = effective(state, user_id).await?;
+    // A read-only token never grants elevated access, so it need not wait for
+    // an expired elevated grant.
+    let need_elevated = need_elevated && Scope::satisfies(&principal.scopes, Scope::Publish);
+    let creator = effective(state, user_id, need_elevated).await?;
     let scopes = [Scope::Read, Scope::Publish, Scope::Admin]
         .into_iter()
         .filter(|scope| {

@@ -1490,3 +1490,100 @@ async fn token_with_zero_effective_scopes_gets_403_on_me(pool: PgPool) {
         .status();
     assert_eq!(anon, StatusCode::UNAUTHORIZED);
 }
+
+#[sqlx::test]
+async fn stale_owner_read_returns_promptly_while_elevated_waits_and_fails_closed(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 1, "admin").await;
+    let (user_id, cookie) = insert_github_user(&app, "octo", Role::Owner).await;
+    let read_token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
+    let publish_token = token_for(&pool, Some(user_id), &[Scope::Read, Scope::Publish]).await;
+    assert!(
+        publish(&app, "private", "demo", "0.1.0", "[]", &publish_token)
+            .await
+            .status()
+            .is_success()
+    );
+
+    // GitHub hangs longer than the 5s wait timeout.
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"state": "active", "role": "admin"}))
+                .set_delay(Duration::from_secs(6)),
+        )
+        .with_priority(1)
+        .mount(github)
+        .await;
+
+    // Elevated grant has lapsed (25h), while role_checked_at is only 2h old.
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours', \
+         last_ok_check_at = now() - interval '25 hours'",
+    )
+    .await;
+
+    let client = reqwest::Client::new();
+    let started = tokio::time::Instant::now();
+    let dl = client
+        .get(format!("{}/r/private/api/v1/crates/demo/0.1.0/download", app.base))
+        .bearer_auth(&read_token)
+        .send()
+        .await
+        .expect("download");
+    assert_eq!(dl.status(), StatusCode::OK);
+    assert_eq!(
+        status_with_token(&app, &publish_token, REPOS).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_with_cookie(&app, &cookie, REPOS).await,
+        StatusCode::OK
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "usable read must not wait for expired elevated grant, took {:?}",
+        started.elapsed()
+    );
+
+    // Wait for the spawned background check to finish before testing the
+    // elevated wait, then re-age role_checked_at.
+    wait_until(&pool, &role_check_done(user_id), Duration::from_secs(15)).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours', \
+         last_ok_check_at = now() - interval '25 hours'",
+    )
+    .await;
+
+    // Elevated request waits on GitHub and fails closed once the 5s wait times out.
+    let elevated_start = tokio::time::Instant::now();
+    let pub_resp = publish(&app, "private", "demo", "0.2.0", "[]", &publish_token).await;
+    assert_eq!(pub_resp.status(), StatusCode::FORBIDDEN);
+    assert!(
+        elevated_start.elapsed() >= Duration::from_secs(4),
+        "elevated request should wait for check before failing closed, took {:?}",
+        elevated_start.elapsed()
+    );
+
+    // 24h inactivity (very_stale) still waits even for a read request.
+    wait_until(&pool, &role_check_done(user_id), Duration::from_secs(15)).await;
+    github.reset().await;
+    mock_github_user(github, "octo", 1, "none").await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours'",
+    )
+    .await;
+    assert_eq!(
+        status_with_token(&app, &read_token, REPOS).await,
+        StatusCode::FORBIDDEN,
+        "read after 24h of inactivity must still wait and respect removal"
+    );
+}

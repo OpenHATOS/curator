@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{error::AppError, settings, state::AppState};
 
-pub use extract::MaybePrincipal;
+pub use extract::{MaybePrincipal, ReadPrincipal};
 
 /// A GitHub org role that maps to curator permissions. Accounts with no
 /// usable role (`none` in the database) have no principal at all.
@@ -192,7 +192,7 @@ pub fn require(principal: &Option<Principal>, need: Scope) -> Result<&Principal,
 ///
 /// Returns an error if the settings cannot be loaded, or the same errors as
 /// [`require`] when authentication is required.
-pub async fn require_read(state: &AppState, principal: &MaybePrincipal) -> Result<(), AppError> {
+pub async fn require_read(state: &AppState, principal: &ReadPrincipal) -> Result<(), AppError> {
     let settings = settings::get(&state.pool)
         .await
         .map_err(AppError::Internal)?;

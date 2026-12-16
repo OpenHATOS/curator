@@ -9,7 +9,7 @@ use curator_core::api::{Stats, UpstreamHealth};
 use sqlx::PgPool;
 
 use super::{internal, reader};
-use crate::{auth::MaybePrincipal, error::AppError, state::AppState};
+use crate::{auth::ReadPrincipal, error::AppError, state::AppState};
 
 /// Counts, plus one upstream entry per remote repo taken from its most recent
 /// index-state row. A remote repo with no rows yet is healthy and unchecked.
@@ -24,7 +24,7 @@ use crate::{auth::MaybePrincipal, error::AppError, state::AppState};
 )]
 pub async fn stats(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Json<Stats>, AppError> {
     reader(&principal)?;
     let pool = &state.pool;

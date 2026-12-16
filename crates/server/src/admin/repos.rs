@@ -21,7 +21,7 @@ use url::Url;
 use super::{admin_actor, internal, is_unique_violation, repo_by_name};
 use crate::{
     audit,
-    auth::{MaybePrincipal, require},
+    auth::{MaybePrincipal, ReadPrincipal, require},
     error::AppError,
     repos::model::{self, RepoRow, default_remote_settings, kind_str, virtual_settings_json},
     state::AppState,
@@ -216,7 +216,7 @@ async fn check_publish_target(
 )]
 pub async fn list_repos(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Json<Vec<Repo>>, AppError> {
     let caller = require(&principal.0, Scope::Read)?;
     let redact = !Scope::satisfies(&caller.scopes, Scope::Admin);
@@ -290,7 +290,7 @@ pub async fn create_repo(
 )]
 pub async fn show_repo(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
     Path(name): Path<String>,
 ) -> Result<Json<Repo>, AppError> {
     let caller = require(&principal.0, Scope::Read)?;

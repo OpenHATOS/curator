@@ -15,7 +15,7 @@ use curator_core::scope::Scope;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    auth::{MaybePrincipal, require},
+    auth::{MaybePrincipal, ReadPrincipal, require},
     error::AppError,
     repos::model::{self, RepoRow},
     state::AppState,
@@ -39,7 +39,7 @@ pub(crate) fn admin_actor(principal: &MaybePrincipal) -> Result<String, AppError
 /// # Errors
 ///
 /// `Unauthorized` without a principal, `Forbidden` without the read scope.
-pub(crate) fn reader(principal: &MaybePrincipal) -> Result<String, AppError> {
+pub(crate) fn reader(principal: &ReadPrincipal) -> Result<String, AppError> {
     Ok(require(&principal.0, Scope::Read)?.actor.clone())
 }
 

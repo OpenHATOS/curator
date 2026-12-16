@@ -23,7 +23,7 @@ use curator_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    auth::{MaybePrincipal, Principal, require},
+    auth::{MaybePrincipal, Principal, ReadPrincipal, require},
     error::AppError,
     repos::model::{RepoRow, get_repo},
     settings,
@@ -51,7 +51,7 @@ async fn owners(
     State(state): State<AppState>,
     Path((repo_name, _name)): Path<(String, String)>,
     headers: HeaderMap,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Json<Value>, AppError> {
     let (settings, base) = settings_and_base(&state, &headers).await?;
     require_read_cargo(&settings, &principal, &base)?;
@@ -106,11 +106,14 @@ pub(super) fn require_cargo<'a>(
 /// Read access, unless the server allows anonymous reads.
 pub(super) fn require_read_cargo(
     settings: &Settings,
-    principal: &MaybePrincipal,
+    principal: &ReadPrincipal,
     base: &str,
 ) -> Result<(), AppError> {
     if settings.require_auth_for_read {
-        require_cargo(principal, Scope::Read, base)?;
+        require(&principal.0, Scope::Read).map_err(|err| match err {
+            AppError::Unauthorized => AppError::unauthorized_cargo(base),
+            other => other,
+        })?;
     }
     Ok(())
 }

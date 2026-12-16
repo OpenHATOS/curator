@@ -17,7 +17,7 @@ use rand::Rng;
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
 
-use super::{MaybePrincipal, Principal, PrincipalKind, Role, sha256_hex};
+use super::{Principal, PrincipalKind, ReadPrincipal, Role, sha256_hex};
 use crate::{audit, error::AppError, settings, state::AppState};
 
 /// Name of the session cookie.
@@ -224,7 +224,7 @@ pub async fn logout(
         (status = 403, description = "Token has no active access"),
     )
 )]
-pub async fn me(principal: MaybePrincipal) -> Result<Json<Me>, AppError> {
+pub async fn me(principal: ReadPrincipal) -> Result<Json<Me>, AppError> {
     let principal = super::require(&principal.0, curator_core::scope::Scope::Read)?;
     Ok(Json(Me {
         username: principal.username().to_owned(),

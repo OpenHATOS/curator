@@ -10,7 +10,7 @@ use curator_core::{api::RepoKind, name::CrateName};
 
 use super::{repo_named, require_read_cargo, settings_and_base};
 use crate::{
-    auth::MaybePrincipal,
+    auth::ReadPrincipal,
     error::AppError,
     repos::{Download, local, remote, virtual_},
     state::AppState,
@@ -20,7 +20,7 @@ pub async fn download(
     State(state): State<AppState>,
     Path((repo_name, name, version)): Path<(String, String, String)>,
     headers: HeaderMap,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Response, AppError> {
     let (settings, base) = settings_and_base(&state, &headers).await?;
     require_read_cargo(&settings, &principal, &base)?;
