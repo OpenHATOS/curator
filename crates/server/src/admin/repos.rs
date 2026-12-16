@@ -413,18 +413,20 @@ pub async fn set_members(
         .into_iter()
         .map(|member| member.name)
         .collect();
-    model::set_members(&state.pool, virtual_row.id, &member_ids)
+    // The member list, the publish-target clear and the audit row commit together.
+    let mut tx = state.pool.begin().await.map_err(internal)?;
+    model::set_members_tx(&mut tx, virtual_row.id, &member_ids)
         .await
         .map_err(internal)?;
     if let Some(target) = virtual_row.virtual_settings().default_publish_target
         && !body.members.contains(&target)
     {
-        model::update_settings(&state.pool, virtual_row.id, virtual_settings_json(None))
+        model::update_settings(&mut *tx, virtual_row.id, virtual_settings_json(None))
             .await
             .map_err(internal)?;
     }
     audit::record(
-        &state.pool,
+        &mut *tx,
         &actor,
         "virtual.members",
         &virtual_row.name,
@@ -432,6 +434,7 @@ pub async fn set_members(
     )
     .await
     .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
 
     let row = repo_by_name(&state, &name).await?;
     Ok(Json(repo_view(&state.pool, &row).await?))

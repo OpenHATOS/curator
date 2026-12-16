@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use curator_core::api::{RemoteSettings, RepoKind, VirtualSettings};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
 
 /// Upstream index used by a remote repo unless its settings say otherwise.
 pub const DEFAULT_UPSTREAM_INDEX_URL: &str = "https://index.crates.io/";
@@ -185,9 +185,24 @@ pub async fn create_repo(
 /// Returns an error if any statement fails. The previous list is kept then.
 pub async fn set_members(pool: &PgPool, virtual_id: i64, member_ids: &[i64]) -> Result<()> {
     let mut tx = pool.begin().await?;
+    set_members_tx(&mut tx, virtual_id, member_ids).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`set_members`] inside a caller's transaction.
+///
+/// # Errors
+///
+/// Returns an error if any statement fails.
+pub async fn set_members_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    virtual_id: i64,
+    member_ids: &[i64],
+) -> Result<()> {
     sqlx::query("DELETE FROM virtual_members WHERE virtual_id = $1")
         .bind(virtual_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     for (position, member_id) in member_ids.iter().enumerate() {
         sqlx::query(
@@ -196,10 +211,9 @@ pub async fn set_members(pool: &PgPool, virtual_id: i64, member_ids: &[i64]) -> 
         .bind(virtual_id)
         .bind(member_id)
         .bind(i32::try_from(position)?)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -243,12 +257,16 @@ pub async fn members(pool: &PgPool, virtual_id: i64) -> Result<Vec<RepoRow>> {
 /// # Errors
 ///
 /// Returns an error if the update fails or no repo has this id.
-pub async fn update_settings(pool: &PgPool, id: i64, settings: Value) -> Result<()> {
+pub async fn update_settings(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+    settings: Value,
+) -> Result<()> {
     let result =
         sqlx::query("UPDATE repositories SET settings = $2, updated_at = now() WHERE id = $1")
             .bind(id)
             .bind(settings)
-            .execute(pool)
+            .execute(executor)
             .await?;
     if result.rows_affected() == 0 {
         bail!("repo {id} not found");

@@ -1,6 +1,6 @@
 mod common;
 
-use curator_core::{name::index_path, scope::Scope};
+use curator_core::{api::RepoKind, name::index_path, scope::Scope};
 use curator_server::{
     auth::tokens,
     config::Config,
@@ -734,4 +734,34 @@ async fn search_tombstone_hides_lower_member_name(pool: PgPool) {
         .expect("search JSON");
     assert_eq!(body["meta"]["total"], json!(0), "{body}");
     assert_eq!(body["crates"], json!([]), "{body}");
+}
+
+#[sqlx::test]
+async fn publish_target_must_be_a_member(pool: PgPool) {
+    let upstream = MockServer::start().await;
+    mount_config(&upstream).await;
+    let app = spawn(pool.clone()).await;
+    point_crates_io(&pool, &upstream, 300).await;
+    // A local repo outside the virtual repo, set as the target by hand.
+    model::create_repo(&pool, "outsider", RepoKind::Local, json!({}))
+        .await
+        .expect("local repo");
+    let rust = repo(&pool, VIRTUAL).await;
+    model::update_settings(
+        &pool,
+        rust.id,
+        model::virtual_settings_json(Some("outsider")),
+    )
+    .await
+    .expect("target settings");
+
+    let response = publish(&app, VIRTUAL, "demo", "0.1.0", NO_DEPS, &app.admin_token).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = response.text().await.expect("error body");
+    assert_eq!(
+        detail(&body),
+        r#"publish target "outsider" is not a member of virtual "rust""#
+    );
+    let (status, _) = get_index(&app, "outsider", "demo", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nothing may be stored");
 }
