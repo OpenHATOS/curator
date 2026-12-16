@@ -31,11 +31,11 @@ impl Sealer {
     #[must_use]
     pub fn new(client_secret: &str) -> Self {
         let hkdf = Hkdf::<Sha256>::new(None, client_secret.as_bytes());
-        let mut key = [0_u8; 32];
-        hkdf.expand(HKDF_INFO, &mut key)
+        let mut key = aes_gcm::Key::<Aes256Gcm>::default();
+        hkdf.expand(HKDF_INFO, key.as_mut_slice())
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         Self {
-            cipher: Aes256Gcm::new(&key.into()),
+            cipher: Aes256Gcm::new(&key),
         }
     }
 

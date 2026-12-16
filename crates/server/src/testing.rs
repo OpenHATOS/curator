@@ -313,7 +313,10 @@ pub async fn wait_until(pool: &PgPool, sql: &str, timeout: Duration) {
         if done {
             return;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for: {sql}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for a background condition"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
