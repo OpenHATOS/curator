@@ -300,7 +300,7 @@ impl Client {
 
 /// `base` with `segments` appended to its path. `None` only for a URL that
 /// cannot take a path.
-fn join_path(base: &Url, segments: &[&str]) -> Option<Url> {
+pub(crate) fn join_path(base: &Url, segments: &[&str]) -> Option<Url> {
     let mut url = base.clone();
     {
         let mut parts = url.path_segments_mut().ok()?;

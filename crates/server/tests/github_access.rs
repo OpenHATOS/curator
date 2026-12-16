@@ -1407,18 +1407,18 @@ async fn incomplete_github_block_disables_github_auth_and_cached_access(pool: Pg
 #[sqlx::test]
 async fn org_change_requires_confirmation_and_refuses_old_grant_during_outage(pool: PgPool) {
     let app = spawn_with_github(pool.clone(), "acme").await;
-    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 1, "admin").await;
     let cookie = github_login(&app, "octo").await;
     let (_, token) = create_as(&app, &cookie, "ci", &["read", "admin"]).await;
+    let same_issuer_url = Url::parse(&github.uri()).expect("mock URL");
 
-    // Restart with a different org while GitHub is unreachable (500).
-    let mock_other = MockServer::start().await;
-    mock_github_user(&mock_other, "octo", 1, "member").await;
-    github_down(&mock_other).await;
-    let mock_other_url = Url::parse(&mock_other.uri()).expect("mock URL");
+    // Restart with a different org under the SAME issuer while GitHub is unreachable (500).
+    github.reset().await;
+    github_down(github).await;
     let outage_restarted = spawn_with(pool.clone(), |cfg| {
         cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
-        cfg.github = Some(test_github_config("other-org", &mock_other_url));
+        cfg.github = Some(test_github_config("other-org", &same_issuer_url));
     })
     .await;
 
@@ -1433,13 +1433,17 @@ async fn org_change_requires_confirmation_and_refuses_old_grant_during_outage(po
         "token from previous org must not keep read during outage before new org confirms"
     );
 
-    // Once the new org answers (octo is only a member in other-org), role is updated to member.
-    let mock_ok = MockServer::start().await;
-    mock_github_user(&mock_ok, "octo", 1, "member").await;
-    let mock_ok_url = Url::parse(&mock_ok.uri()).expect("mock URL");
+    // Once the same issuer answers for the new org (octo is only a member in other-org),
+    // the existing token pair is reused and role becomes member.
+    github.reset().await;
+    mock_github_user(github, "octo", 1, "member").await;
+    sqlx::query("UPDATE users SET attempted_at = now() - interval '61 seconds'")
+        .execute(&pool)
+        .await
+        .ok();
     let confirmed_restarted = spawn_with(pool, |cfg| {
         cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
-        cfg.github = Some(test_github_config("other-org", &mock_ok_url));
+        cfg.github = Some(test_github_config("other-org", &same_issuer_url));
     })
     .await;
 
@@ -1589,4 +1593,188 @@ async fn stale_owner_read_returns_promptly_while_elevated_waits_and_fails_closed
         StatusCode::FORBIDDEN,
         "read after 24h of inactivity must still wait and respect removal"
     );
+}
+
+#[sqlx::test]
+async fn rotating_client_secret_immediately_refuses_cached_access_and_requires_reauth(
+    pool: PgPool,
+) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "octo", 1, "admin").await;
+    let cookie = github_login(&app, "octo").await;
+    let (_, token) = create_as(&app, &cookie, "ci", &["read", "admin"]).await;
+    let github_url = Url::parse(&github.uri()).expect("mock URL");
+    let calls_before = membership_calls(github).await;
+
+    // Restart with a rotated client_secret while role_checked_at is still fresh.
+    let restarted = spawn_with(pool.clone(), |cfg| {
+        cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
+        let mut gh_cfg = test_github_config("acme", &github_url);
+        gh_cfg.client_secret = "rotated-secret".into();
+        cfg.github = Some(gh_cfg);
+    })
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&restarted, &cookie, ME).await,
+        StatusCode::UNAUTHORIZED,
+        "fresh cached grant must be refused immediately after client_secret rotation"
+    );
+    assert_eq!(
+        status_with_token(&restarted, &token, REPOS).await,
+        StatusCode::FORBIDDEN,
+        "token must lose access immediately after client_secret rotation"
+    );
+    assert_eq!(
+        membership_calls(github).await,
+        calls_before,
+        "rotated client_secret must not send old tokens to GitHub"
+    );
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE github_id = 1")
+        .fetch_one(&pool)
+        .await
+        .expect("role");
+    assert_eq!(role, "none");
+    assert_eq!(audit_count(&pool, "auth.reauth_required").await, 1);
+}
+
+#[sqlx::test]
+async fn distinct_endpoint_trailing_slashes_do_not_share_authority(pool: PgPool) {
+    let github = MockServer::start().await;
+    mock_github_user(&github, "octo", 1, "admin").await;
+    let base_url = github.uri();
+    let api_single = Url::parse(&format!("{base_url}/v1/")).expect("url");
+    let api_double = Url::parse(&format!("{base_url}/v1//")).expect("url");
+    let web_url = Url::parse(&base_url).expect("url");
+
+    let app = spawn_with(pool.clone(), |cfg| {
+        cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
+        let mut gh_cfg = test_github_config("acme", &web_url);
+        gh_cfg.api_url = api_single.clone();
+        cfg.github = Some(gh_cfg);
+    })
+    .await;
+    let (_, cookie) = insert_github_user_with_authority(
+        &pool,
+        app.github_authority.as_deref(),
+        "octo",
+        Role::Owner,
+    )
+    .await;
+    assert_eq!(status_with_cookie(&app, &cookie, ME).await, StatusCode::OK);
+
+    // Restart with an extra trailing slash on api_url (which changes join_path URLs).
+    let restarted = spawn_with(pool.clone(), |cfg| {
+        cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
+        let mut gh_cfg = test_github_config("acme", &web_url);
+        gh_cfg.api_url = api_double.clone();
+        cfg.github = Some(gh_cfg);
+    })
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&restarted, &cookie, ME).await,
+        StatusCode::UNAUTHORIZED,
+        "distinct endpoint path with extra trailing slash must not share cached authority"
+    );
+    assert!(
+        github.received_requests().await.expect("reqs").is_empty(),
+        "endpoint change must require fresh sign-in without sending old tokens"
+    );
+}
+
+#[sqlx::test]
+async fn null_authority_outage_backs_off_without_blocking_every_request(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    // Simulate a 0002-style user row whose role_authority is NULL.
+    let (user_id, cookie) = insert_github_user_with_authority(&pool, None, "octo", Role::Owner).await;
+    let token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
+
+    // GitHub hangs for 600ms and returns 500.
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_millis(600)))
+        .mount(github)
+        .await;
+
+    // First request attempts confirmation and waits on GitHub.
+    assert_eq!(status_with_cookie(&app, &cookie, ME).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(membership_calls(github).await, 1);
+    let authority_after_outage: Option<String> =
+        sqlx::query_scalar("SELECT role_authority FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("authority");
+    assert!(
+        authority_after_outage.is_none(),
+        "failed outage check must not mark authority as confirmed"
+    );
+
+    // Subsequent requests during the 60s backoff must NOT block on GitHub.
+    let started = tokio::time::Instant::now();
+    assert_eq!(status_with_cookie(&app, &cookie, ME).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status_with_token(&app, &token, REPOS).await, StatusCode::FORBIDDEN);
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "requests during outage backoff must not block on GitHub, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        membership_calls(github).await,
+        1,
+        "requests during outage backoff must not call GitHub again"
+    );
+
+    // Once backoff passes and GitHub recovers, confirmation succeeds.
+    github.reset().await;
+    mock_github_user(github, "octo", 1, "admin").await;
+    age_user(
+        &pool,
+        user_id,
+        "attempted_at = now() - interval '61 seconds'",
+    )
+    .await;
+    assert_eq!(status_with_cookie(&app, &cookie, ME).await, StatusCode::OK);
+    assert_eq!(status_with_token(&app, &token, REPOS).await, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn endpoint_change_requires_fresh_sign_in_without_sending_old_tokens(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let cookie = github_login(&app, "octo").await;
+    let (_, token) = create_as(&app, &cookie, "ci", &["read", "admin"]).await;
+
+    // Restart pointing at a new GitHub endpoint.
+    let new_github = MockServer::start().await;
+    mock_github_user(&new_github, "octo", 1, "admin").await;
+    let new_url = Url::parse(&new_github.uri()).expect("mock URL");
+    let restarted = spawn_with(pool.clone(), |cfg| {
+        cfg.public_url = Some(Url::parse("http://127.0.0.1:18080").expect("url"));
+        cfg.github = Some(test_github_config("acme", &new_url));
+    })
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&restarted, &cookie, ME).await,
+        StatusCode::UNAUTHORIZED,
+        "session issued by previous endpoint must require fresh sign-in"
+    );
+    assert_eq!(
+        status_with_token(&restarted, &token, REPOS).await,
+        StatusCode::FORBIDDEN,
+        "token creator grant from previous endpoint must require fresh sign-in"
+    );
+    assert!(
+        new_github
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty(),
+        "old token pair must never be sent to the new endpoint"
+    );
+    assert_eq!(audit_count(&pool, "auth.reauth_required").await, 1);
 }

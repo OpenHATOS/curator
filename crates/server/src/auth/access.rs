@@ -17,6 +17,7 @@ use super::{
     users::{self, SealedPair, UserRow},
 };
 use crate::{
+    config::GithubConfig,
     error::AppError,
     github::{Answer, Client, OrgRole, TokenPair, crypto::Sealer},
     state::AppState,
@@ -90,6 +91,7 @@ pub async fn effective(
     let authority = cfg.authority();
     let interval = secs(cfg.role_check_interval_secs).min(VERY_STALE);
     let grace = secs(cfg.outage_grace_secs).min(VERY_STALE);
+    let backoff = RETRY_BACKOFF.min(interval);
     let mut row = load(state, user_id).await?;
     let mut unconfirmed = false;
     let now = Utc::now();
@@ -97,7 +99,12 @@ pub async fn effective(
         && stored.role != "none"
     {
         let authority_matches = stored.role_authority.as_deref() == Some(authority.as_str());
-        if !authority_matches || stored.role_checked_at <= now - interval {
+        let in_attempt_backoff = !authority_matches
+            && stored.attempted_authority.as_deref() == Some(authority.as_str())
+            && stored.attempted_at.is_some_and(|at| at > now - backoff);
+        if (!authority_matches && !in_attempt_backoff)
+            || (authority_matches && stored.role_checked_at <= now - interval)
+        {
             let very_stale = stored.role_checked_at <= now - VERY_STALE;
             let elevated_lapsed =
                 need_elevated && stored.role == "owner" && stored.last_ok_check_at <= now - grace;
@@ -363,7 +370,17 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
     let mut tx = state.pool.begin().await?;
     if let Some(row) = users::get_locked(&mut tx, user_id).await? {
         if row.auth_version == observed_version {
-            write_verdict(&mut tx, user_id, verdict, Utc::now(), interval, &authority).await?;
+            let authority_matches = row.role_authority.as_deref() == Some(authority.as_str());
+            write_verdict(
+                &mut tx,
+                user_id,
+                verdict,
+                Utc::now(),
+                interval,
+                &authority,
+                authority_matches,
+            )
+            .await?;
         } else {
             tracing::debug!(
                 user_id,
@@ -400,10 +417,35 @@ async fn rotate(
         return Ok(Rotation::Skip);
     }
     let now = Utc::now();
+    let backoff = RETRY_BACKOFF.min(interval);
     // Another round may have checked this user while this one waited.
     let authority_matches = row.role_authority.as_deref() == Some(authority);
-    if row.role == "none" || (!force && authority_matches && row.role_checked_at > now - interval) {
+    let in_attempt_backoff = !authority_matches
+        && row.attempted_authority.as_deref() == Some(authority)
+        && row.attempted_at.is_some_and(|at| at > now - backoff);
+    if row.role == "none"
+        || (!force && in_attempt_backoff)
+        || (!force && authority_matches && row.role_checked_at > now - interval)
+    {
         return Ok(Rotation::Skip);
+    }
+    // Changing the credential issuer (endpoints, client_id, or client_secret)
+    // requires fresh sign-in without sending old tokens to the new endpoint.
+    if let Some(stored_authority) = row.role_authority.as_deref()
+        && !GithubConfig::same_issuer(stored_authority, authority)
+    {
+        write_verdict(
+            &mut tx,
+            user_id,
+            reauth(),
+            now,
+            interval,
+            authority,
+            authority_matches,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(Rotation::Ended);
     }
     let due = force || row.access_expires_at <= now + REFRESH_MARGIN;
     let outcome = if due {
@@ -414,7 +456,16 @@ async fn rotate(
     let access = match outcome {
         Ok(token) => token,
         Err(verdict) => {
-            write_verdict(&mut tx, user_id, verdict, now, interval, authority).await?;
+            write_verdict(
+                &mut tx,
+                user_id,
+                verdict,
+                now,
+                interval,
+                authority,
+                authority_matches,
+            )
+            .await?;
             tx.commit().await?;
             return Ok(Rotation::Ended);
         }
@@ -429,7 +480,9 @@ async fn rotate(
 }
 
 /// Writes a check's verdict. An unreachable GitHub only moves the next check
-/// to 60 s after the failure, or to the interval if that is sooner.
+/// to 60 s after the failure, or to the interval if that is sooner. Unconfirmed
+/// authorities track retry eligibility separately so confirmed timestamps are
+/// preserved without granting access.
 async fn write_verdict(
     conn: &mut PgConnection,
     user_id: i64,
@@ -437,6 +490,7 @@ async fn write_verdict(
     now: DateTime<Utc>,
     interval: TimeDelta,
     authority: &str,
+    authority_matches: bool,
 ) -> Result<()> {
     match verdict {
         Verdict::Role(role) => users::set_role(conn, user_id, role, authority).await?,
@@ -446,7 +500,11 @@ async fn write_verdict(
         Verdict::Unreachable(reason) => {
             tracing::warn!(user_id, %reason, "GitHub role check failed; will retry");
             let backoff = RETRY_BACKOFF.min(interval);
-            users::set_checked_at(conn, user_id, now - interval + backoff).await?;
+            if authority_matches {
+                users::set_checked_at(conn, user_id, now - interval + backoff).await?;
+            } else {
+                users::set_attempted_authority(conn, user_id, authority, now).await?;
+            }
         }
     }
     Ok(())

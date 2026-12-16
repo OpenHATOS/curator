@@ -7,7 +7,9 @@ use figment::{
     Figment,
     providers::{Env, Format, Serialized, Toml},
 };
+use hkdf::Hkdf;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use url::Url;
 
 const DEFAULT_MAX_PUBLISH_BYTES: usize = 10 * 1024 * 1024;
@@ -83,17 +85,49 @@ impl GithubConfig {
         !self.client_id.is_empty() && !self.client_secret.is_empty() && !self.org.is_empty()
     }
 
+    /// Canonical identifier of the configured GitHub credential issuer and
+    /// app credentials (`api_url`, `web_url`, `client_id`, and a keyed digest of
+    /// `client_secret`). Changing this requires fresh sign-in without sending
+    /// old tokens to the new endpoint.
+    #[must_use]
+    pub fn issuer_key(&self) -> String {
+        let hkdf = Hkdf::<Sha256>::new(None, self.client_secret.as_bytes());
+        let mut secret_fp = [0_u8; 32];
+        hkdf.expand(b"curator/github-authority", &mut secret_fp)
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+
+        let api = normalize_endpoint(&self.api_url);
+        let web = normalize_endpoint(&self.web_url);
+        let mut hasher = Sha256::new();
+        hasher.update(b"curator/github-issuer/v1\0");
+        for field in [
+            api.as_bytes(),
+            web.as_bytes(),
+            self.client_id.as_bytes(),
+            &secret_fp,
+        ] {
+            hasher.update((field.len() as u64).to_le_bytes());
+            hasher.update(field);
+        }
+        hex::encode(hasher.finalize())
+    }
+
     /// Canonical identifier of the configured GitHub authority and org. Cached
-    /// memberships are bound to this value so changing org or endpoints forces
-    /// re-confirmation before any old grant is served.
+    /// memberships are bound to this value so changing org, endpoints, or
+    /// client credentials forces re-confirmation before any old grant is served.
     #[must_use]
     pub fn authority(&self) -> String {
-        format!(
-            "{}|{}|{}|{}",
-            self.api_url.as_str().trim_end_matches('/'),
-            self.web_url.as_str().trim_end_matches('/'),
-            self.client_id,
-            self.org.to_ascii_lowercase(),
+        format!("{}|{}", self.issuer_key(), self.org.to_ascii_lowercase())
+    }
+
+    /// Whether two authority bindings share the same credential issuer and
+    /// app credentials (differing at most in `org`).
+    #[must_use]
+    pub fn same_issuer(stored_authority: &str, current_authority: &str) -> bool {
+        matches!(
+            (stored_authority.split_once('|'), current_authority.split_once('|')),
+            (Some((stored_issuer, _)), Some((current_issuer, _)))
+                if stored_issuer == current_issuer
         )
     }
 
@@ -109,6 +143,14 @@ impl GithubConfig {
         .map(|(name, _)| name)
         .collect()
     }
+}
+
+/// Normalizes an endpoint URL the same way [`crate::github::Client`] joins
+/// paths, removing at most one trailing empty path segment so distinct
+/// endpoint paths never share a binding.
+fn normalize_endpoint(url: &Url) -> String {
+    crate::github::client::join_path(url, &["curator"])
+        .map_or_else(|| url.as_str().to_owned(), String::from)
 }
 
 impl fmt::Debug for Config {
@@ -366,5 +408,46 @@ mod tests {
             github("Iv1.public", "secret", "acme").authority(),
             github("Iv1.public", "secret", "other").authority()
         );
+    }
+
+    #[test]
+    fn authority_changes_when_client_secret_rotates_and_never_embeds_secret() {
+        let first = github("Iv1.public", "super-secret-alpha", "acme").authority();
+        let second = github("Iv1.public", "super-secret-beta", "acme").authority();
+        assert_ne!(first, second);
+        assert!(!first.contains("super-secret-alpha"), "{first}");
+        assert!(!second.contains("super-secret-beta"), "{second}");
+    }
+
+    #[test]
+    fn authority_normalizes_endpoints_like_join_path() {
+        let mut bare = github("Iv1.public", "secret", "acme");
+        bare.api_url = Url::parse("https://api.github.com/v1").unwrap();
+        bare.web_url = Url::parse("https://github.com/gh").unwrap();
+
+        let mut single_slash = bare.clone();
+        single_slash.api_url = Url::parse("https://api.github.com/v1/").unwrap();
+        single_slash.web_url = Url::parse("https://github.com/gh/").unwrap();
+        assert_eq!(bare.authority(), single_slash.authority());
+
+        let mut double_api_slash = bare.clone();
+        double_api_slash.api_url = Url::parse("https://api.github.com/v1//").unwrap();
+        assert_ne!(single_slash.authority(), double_api_slash.authority());
+
+        let mut double_web_slash = bare.clone();
+        double_web_slash.web_url = Url::parse("https://github.com/gh//").unwrap();
+        assert_ne!(single_slash.authority(), double_web_slash.authority());
+
+        let mut root_bare = bare.clone();
+        root_bare.api_url = Url::parse("https://api.github.com").unwrap();
+        let mut root_single = bare.clone();
+        root_single.api_url = Url::parse("https://api.github.com/").unwrap();
+        let mut root_double = bare.clone();
+        root_double.api_url = Url::parse("https://api.github.com//").unwrap();
+        let mut root_triple = bare;
+        root_triple.api_url = Url::parse("https://api.github.com///").unwrap();
+        assert_eq!(root_bare.authority(), root_single.authority());
+        assert_eq!(root_single.authority(), root_double.authority());
+        assert_ne!(root_double.authority(), root_triple.authority());
     }
 }

@@ -49,6 +49,8 @@ pub struct UserRow {
     pub refresh_expires_at: DateTime<Utc>,
     pub auth_version: i64,
     pub role_authority: Option<String>,
+    pub attempted_authority: Option<String>,
+    pub attempted_at: Option<DateTime<Utc>>,
 }
 
 impl fmt::Debug for UserRow {
@@ -66,6 +68,8 @@ impl fmt::Debug for UserRow {
             .field("refresh_expires_at", &self.refresh_expires_at)
             .field("auth_version", &self.auth_version)
             .field("role_authority", &self.role_authority)
+            .field("attempted_authority", &self.attempted_authority)
+            .field("attempted_at", &self.attempted_at)
             .finish()
     }
 }
@@ -122,7 +126,9 @@ pub async fn upsert_in(
              refresh_token_expires_at = EXCLUDED.refresh_token_expires_at, \
              last_login_at = now(), \
              auth_version = EXCLUDED.auth_version, \
-             role_authority = EXCLUDED.role_authority \
+             role_authority = EXCLUDED.role_authority, \
+             attempted_authority = NULL, \
+             attempted_at = NULL \
          RETURNING id",
     )
     .bind(github_id)
@@ -141,7 +147,8 @@ pub async fn upsert_in(
 
 const USER_COLUMNS: &str = "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
      access_token_enc, access_token_expires_at, refresh_token_enc, \
-     refresh_token_expires_at, auth_version, role_authority \
+     refresh_token_expires_at, auth_version, role_authority, \
+     attempted_authority, attempted_at \
      FROM users WHERE id = $1";
 
 /// The user with this id, if any.
@@ -167,7 +174,8 @@ pub async fn get_locked(conn: &mut PgConnection, id: i64) -> Result<Option<UserR
     let row = sqlx::query_as(
         "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
              access_token_enc, access_token_expires_at, refresh_token_enc, \
-             refresh_token_expires_at, auth_version, role_authority \
+             refresh_token_expires_at, auth_version, role_authority, \
+             attempted_authority, attempted_at \
          FROM users WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -253,7 +261,8 @@ pub async fn get_locked_by_github_id(
     let row = sqlx::query_as(
         "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
              access_token_enc, access_token_expires_at, refresh_token_enc, \
-             refresh_token_expires_at, auth_version, role_authority \
+             refresh_token_expires_at, auth_version, role_authority, \
+             attempted_authority, attempted_at \
          FROM users WHERE github_id = $1 FOR UPDATE",
     )
     .bind(github_id)
@@ -270,7 +279,8 @@ pub async fn get_locked_by_github_id(
 pub async fn set_role(conn: &mut PgConnection, id: i64, role: Role, authority: &str) -> Result<()> {
     let (github_id, version): (i64, i64) = sqlx::query_as(
         "UPDATE users SET role = $2, role_checked_at = now(), last_ok_check_at = now(), \
-             auth_version = auth_version + 1, role_authority = $3 \
+             auth_version = auth_version + 1, role_authority = $3, \
+             attempted_authority = NULL, attempted_at = NULL \
          WHERE id = $1 RETURNING github_id, auth_version",
     )
     .bind(id)
@@ -341,6 +351,27 @@ pub async fn set_checked_at(conn: &mut PgConnection, id: i64, at: DateTime<Utc>)
     Ok(())
 }
 
+/// Records when an unconfirmed `authority` was last attempted during an outage
+/// so subsequent requests honor the retry backoff without confirming access.
+///
+/// # Errors
+///
+/// Returns an error if the update fails.
+pub async fn set_attempted_authority(
+    conn: &mut PgConnection,
+    id: i64,
+    authority: &str,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query("UPDATE users SET attempted_authority = $2, attempted_at = $3 WHERE id = $1")
+        .bind(id)
+        .bind(authority)
+        .bind(at)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Takes away a user's access. In one transaction: the role becomes `none`,
 /// the check time is now, the user's sessions are deleted, and `audit_action`
 /// is written with the actor `github:<login>`.
@@ -369,7 +400,8 @@ pub async fn lose_access_in(
     reason: &str,
 ) -> Result<()> {
     let (login, github_id, version): (String, i64, i64) = sqlx::query_as(
-        "UPDATE users SET role = 'none', role_checked_at = now(), auth_version = auth_version + 1 \
+        "UPDATE users SET role = 'none', role_checked_at = now(), auth_version = auth_version + 1, \
+             attempted_authority = NULL, attempted_at = NULL \
          WHERE id = $1 RETURNING login, github_id, auth_version",
     )
     .bind(id)
