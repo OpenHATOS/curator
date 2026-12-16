@@ -6,6 +6,8 @@ const toastError = useToastError()
 const toast = useToast()
 
 const READ_WARNING = 'Anyone who can reach this server can read private crates.'
+const HTTPS_HINT =
+  'An https public URL makes the session cookie Secure: signing in over plain http will stop working.'
 
 const publicUrl = ref('')
 const requireAuth = ref(true)
@@ -13,6 +15,9 @@ const urlError = ref('')
 const loading = ref(true)
 const failed = ref(false)
 const saving = ref(false)
+
+// The cookie is marked Secure when the public URL is https, so the hint follows the field as it is typed.
+const httpsUrl = computed(() => /^https:\/\//i.test(publicUrl.value))
 
 function applySettings(current: Settings) {
   publicUrl.value = current.public_url ?? ''
@@ -80,6 +85,7 @@ async function save() {
         name="public_url"
         description="The address clients use to reach this server. Setup uses it in the cargo configuration. Leave empty to use the address this page was opened from."
         :error="urlError || undefined"
+        :hint="httpsUrl ? HTTPS_HINT : undefined"
       >
         <UInput
           v-model="publicUrl"

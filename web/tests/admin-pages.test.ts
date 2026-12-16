@@ -33,6 +33,27 @@ describe('settings page', () => {
     expect(wrapper.text()).toContain('Anyone who can reach this server can read private crates.')
   })
 
+  it('https_url_shows_the_secure_cookie_hint', async () => {
+    const hint =
+      'An https public URL makes the session cookie Secure: signing in over plain http will stop working.'
+    registerEndpoint('/api/v1/admin/settings', () => ({
+      public_url: null,
+      require_auth_for_read: true,
+    }))
+    const wrapper = await mountSuspended(SettingsPage, { route: '/settings' })
+    await vi.waitFor(() => expect(wrapper.find('input[name="public_url"]').exists()).toBe(true))
+    expect(wrapper.text()).not.toContain(hint)
+
+    await wrapper.get('input[name="public_url"]').setValue('http://curator.example')
+    expect(wrapper.text()).not.toContain(hint)
+
+    await wrapper.get('input[name="public_url"]').setValue('https://curator.example')
+    expect(wrapper.text()).toContain(hint)
+
+    await wrapper.get('input[name="public_url"]').setValue('')
+    expect(wrapper.text()).not.toContain(hint)
+  })
+
   it('rejects_non_http_url_and_sends_nothing', async () => {
     const put = vi.fn()
     registerEndpoint('/api/v1/admin/settings', {
