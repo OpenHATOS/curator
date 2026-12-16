@@ -20,6 +20,8 @@ const repo = ref<Repo | null>(null)
 const detail = ref<CrateDetail | null>(null)
 const loading = ref(true)
 const failed = ref(false)
+const heading = ref<HTMLElement | null>(null)
+const versionsTable = ref<HTMLElement | null>(null)
 
 // Bumped on every load, so a reply for a crate the user has left is ignored.
 let generation = 0
@@ -88,6 +90,9 @@ async function setOverride(version: CrateVersion, yanked: boolean | null) {
   try {
     await api.put(`${versionPath(version.version)}/yank-override`, { yanked })
     await load()
+    // The table stays mounted during the reload, so focus returns to the row's button.
+    await nextTick()
+    document.getElementById(`override-${version.version}`)?.focus()
   } catch (err) {
     toastError(err)
   }
@@ -116,6 +121,9 @@ async function deleteVersion() {
     await api.del(versionPath(deleteTarget.value))
     deleteOpen.value = false
     await load()
+    // The deleted row is gone, so focus moves to the table, or to the heading when no versions are left.
+    await nextTick()
+    ;(versionsTable.value ?? heading.value)?.focus()
   } catch (err) {
     toastError(err)
   } finally {
@@ -141,12 +149,12 @@ async function releaseName() {
 </script>
 
 <template>
-  <p v-if="loading" class="text-muted">Loading…</p>
+  <p v-if="loading && !detail" class="text-muted">Loading…</p>
   <p v-else-if="failed || !repo || !detail" class="text-error">This crate could not be loaded.</p>
   <div v-else class="flex max-w-5xl flex-col gap-8">
     <div>
       <NuxtLink :to="browseHref" class="text-sm text-muted hover:underline">← Crates</NuxtLink>
-      <h1 class="mt-2 text-2xl font-semibold break-all">{{ crateName }}</h1>
+      <h1 ref="heading" tabindex="-1" class="mt-2 text-2xl font-semibold break-all focus:outline-none">{{ crateName }}</h1>
       <p class="mt-1 text-sm text-muted">
         In
         <NuxtLink
@@ -167,7 +175,7 @@ async function releaseName() {
     </p>
 
     <div v-if="detail.versions.length > 0" class="overflow-x-auto">
-      <table class="w-full text-left text-sm">
+      <table ref="versionsTable" tabindex="-1" class="w-full text-left text-sm focus:outline-none">
         <caption class="sr-only">Versions of {{ crateName }}</caption>
         <thead class="text-muted">
           <tr>
@@ -214,6 +222,7 @@ async function releaseName() {
             <td v-if="canEdit" class="py-3 text-right">
               <UDropdownMenu v-if="repo.kind === 'remote'" :items="overrideItems(version)">
                 <UButton
+                  :id="`override-${version.version}`"
                   label="Override"
                   trailing-icon="i-lucide-chevron-down"
                   size="sm"

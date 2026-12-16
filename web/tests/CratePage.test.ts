@@ -70,8 +70,8 @@ beforeEach(() => {
 
 const mounted: { unmount: () => void }[] = []
 
-async function mountPage(route: string) {
-  const wrapper = await mountSuspended(CratePage, { route })
+async function mountPage(route: string, attachTo?: HTMLElement) {
+  const wrapper = await mountSuspended(CratePage, { route, attachTo })
   mounted.push(wrapper)
   return wrapper
 }
@@ -208,5 +208,45 @@ describe('crate page', () => {
     expect(rowText('1.3.0')).toContain('yanked')
     expect(rowText('1.3.0')).not.toContain('upstream yanked')
     expect(rowText('1.4.0')).not.toMatch(/yanked|available/)
+  })
+
+  it('versions_table_stays_mounted_while_reloading_after_an_override', async () => {
+    let reloads = 0
+    let finishReload: () => void = () => {}
+    registerEndpoint('/api/v1/admin/repos/crates-io', () => remoteRepo)
+    registerEndpoint('/api/v1/admin/repos/crates-io/crates/serde', async () => {
+      reloads += 1
+      if (reloads === 1) {
+        return detail('crates-io', [version({ version: '1.0.0', yank_override: true, yanked: true })])
+      }
+      await new Promise<void>((resolve) => (finishReload = resolve))
+      return detail('crates-io', [version({ version: '1.0.0', yank_override: false, yanked: false })])
+    })
+    registerEndpoint('/api/v1/admin/repos/crates-io/crates/serde/versions/1.0.0/yank-override', {
+      method: 'PUT',
+      handler: (event) => {
+        setResponseStatus(event, 204)
+        return null
+      },
+    })
+
+    const wrapper = await mountPage('/crates/crates-io/serde', document.body)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1.0.0'))
+
+    pageButton(wrapper, 'Override').trigger('keydown', { key: 'ArrowDown' })
+    await vi.waitFor(() => expect(document.querySelector('[role="menuitem"]')).not.toBeNull())
+    const forceAvailable = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (entry) => entry.textContent?.trim() === 'Force available',
+    )!
+    forceAvailable.click()
+
+    await vi.waitFor(() => expect(reloads).toBe(2))
+    expect(wrapper.find('table').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Loading…')
+
+    finishReload()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('available (override)'))
+    expect(wrapper.find('table').exists()).toBe(true)
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('override-1.0.0'))
   })
 })
