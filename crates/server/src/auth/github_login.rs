@@ -202,22 +202,45 @@ pub async fn callback(
         }
     };
 
-    // Observe membership against the row's current auth_version and commit
-    // under the row lock only if no newer decision landed meanwhile.
+    complete_sign_in(
+        &state, &headers, github, sealer, org, &authority, &user, &tokens, &next,
+    )
+    .await
+}
+
+/// Observes the account's org membership against `auth_version` and commits
+/// either a login or a refusal (revoking any existing access) only if no
+/// newer decision landed meanwhile.
+#[allow(clippy::too_many_arguments)]
+async fn complete_sign_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    github: &github::Client,
+    sealer: &github::crypto::Sealer,
+    org: &str,
+    authority: &str,
+    user: &GithubUser,
+    tokens: &github::TokenPair,
+    next: &str,
+) -> Result<Response, AppError> {
+    enum Outcome {
+        Role(Role),
+        Lost(String),
+    }
+
     for _ in 0..3 {
         let pre_version = users::auth_version_by_github_id(&state.pool, user.id)
             .await
             .map_err(AppError::Internal)?;
-        let answer = github.membership(&tokens.access_token).await;
-        let role = match &answer {
-            Answer::Ok(OrgRole::Owner) => Some(Role::Owner),
-            Answer::Ok(OrgRole::Member) => Some(Role::Member),
-            Answer::Unreachable(reason) => return Ok(unreachable(reason)),
+        let outcome = match github.membership(&tokens.access_token).await {
+            Answer::Ok(OrgRole::Owner) => Outcome::Role(Role::Owner),
+            Answer::Ok(OrgRole::Member) => Outcome::Role(Role::Member),
+            Answer::Unreachable(reason) => return Ok(unreachable(&reason)),
             Answer::Unauthorized(reason) => {
                 tracing::warn!(%reason, "GitHub refused the new access token");
                 return Ok(page(StatusCode::FORBIDDEN, TOKEN_REFUSED));
             }
-            Answer::Lost(_) => None,
+            Answer::Lost(reason) => Outcome::Lost(reason),
         };
 
         let mut tx = state.pool.begin().await.map_err(internal)?;
@@ -233,48 +256,54 @@ pub async fn callback(
             continue;
         }
 
-        if let Answer::Lost(reason) = answer {
-            let sso = reason == SSO_REASON;
-            if let Some(existing) = existing {
-                if existing.role == "none" {
-                    users::bump_auth_version_and_clear_sessions(&mut tx, existing.id)
-                        .await
-                        .map_err(AppError::Internal)?;
-                } else {
-                    users::lose_access_in(&mut tx, existing.id, "auth.role_lost", &reason)
-                        .await
-                        .map_err(AppError::Internal)?;
+        match outcome {
+            Outcome::Lost(reason) => {
+                let sso = reason == SSO_REASON;
+                if let Some(existing) = existing {
+                    if existing.role == "none" {
+                        users::bump_auth_version_and_clear_sessions(&mut tx, existing.id)
+                            .await
+                            .map_err(AppError::Internal)?;
+                    } else {
+                        users::lose_access_in(&mut tx, existing.id, "auth.role_lost", &reason)
+                            .await
+                            .map_err(AppError::Internal)?;
+                    }
                 }
+                deny_in(&mut tx, &user.login, sso).await?;
+                tx.commit().await.map_err(internal)?;
+                return Ok(refused(&user.login, org, sso));
             }
-            deny_in(&mut tx, &user.login, sso).await?;
-            tx.commit().await.map_err(internal)?;
-            return Ok(refused(&user.login, org, sso));
-        }
-
-        let role = role.expect("non-Lost answers returned or mapped above");
-        let stored = users::SealedPair {
-            access_token_enc: sealer.seal(&tokens.access_token),
-            access_expires_at: tokens.access_expires_at,
-            refresh_token_enc: sealer.seal(&tokens.refresh_token),
-            refresh_expires_at: tokens.refresh_expires_at,
-        };
-        let user_id =
-            users::upsert_in(&mut tx, user.id, &user.login, role, &stored, Some(&authority))
+            Outcome::Role(role) => {
+                let stored = users::SealedPair {
+                    access_token_enc: sealer.seal(&tokens.access_token),
+                    access_expires_at: tokens.access_expires_at,
+                    refresh_token_enc: sealer.seal(&tokens.refresh_token),
+                    refresh_expires_at: tokens.refresh_expires_at,
+                };
+                let user_id = users::upsert_in(
+                    &mut tx,
+                    user.id,
+                    &user.login,
+                    role,
+                    &stored,
+                    Some(authority),
+                )
                 .await
                 .map_err(AppError::Internal)?;
-        tx.commit().await.map_err(internal)?;
-        return sign_in(&state, &headers, user_id, &user, role, &next).await;
+                tx.commit().await.map_err(internal)?;
+                return sign_in(state, headers, user_id, user, role, next).await;
+            }
+        }
     }
 
-    Ok(unreachable("membership changed concurrently during sign-in"))
+    Ok(unreachable(
+        "membership changed concurrently during sign-in",
+    ))
 }
 
 /// Audits a refused sign-in inside the caller's transaction.
-async fn deny_in(
-    conn: &mut sqlx::PgConnection,
-    login: &str,
-    sso: bool,
-) -> Result<(), AppError> {
+async fn deny_in(conn: &mut sqlx::PgConnection, login: &str, sso: bool) -> Result<(), AppError> {
     let reason = if sso { "sso_required" } else { "not_member" };
     audit::record(
         conn,

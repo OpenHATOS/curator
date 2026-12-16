@@ -77,7 +77,9 @@ struct VersionRow {
 pub async fn index(state: &AppState, repo: &RepoRow, name_lower: &str) -> Result<IndexAnswer> {
     let settings = repo.remote_settings();
     let Ok(index_url) = Url::parse(&settings.upstream_index_url) else {
-        return Ok(IndexAnswer::Unavailable("invalid upstream index url".into()));
+        return Ok(IndexAnswer::Unavailable(
+            "invalid upstream index url".into(),
+        ));
     };
 
     let prior = load_state(&state.pool, repo.id, name_lower).await?;

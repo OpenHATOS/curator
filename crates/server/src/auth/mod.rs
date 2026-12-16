@@ -192,7 +192,7 @@ pub fn require(principal: &Option<Principal>, need: Scope) -> Result<&Principal,
 ///
 /// Returns an error if the settings cannot be loaded, or the same errors as
 /// [`require`] when authentication is required.
-pub async fn require_read(state: &AppState, principal: &ReadPrincipal) -> Result<(), AppError> {
+pub async fn require_read(state: &AppState, principal: &MaybePrincipal) -> Result<(), AppError> {
     let settings = settings::get(&state.pool)
         .await
         .map_err(AppError::Internal)?;

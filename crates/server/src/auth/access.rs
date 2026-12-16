@@ -312,15 +312,18 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
     };
     let authority = cfg.authority();
     let interval = secs(cfg.role_check_interval_secs).min(VERY_STALE);
-    let (mut access, refreshed, mut observed_version) =
-        match rotate(state, github, sealer, user_id, &authority, interval, false, None).await? {
-            Rotation::Token {
-                access,
-                refreshed,
-                auth_version,
-            } => (access, refreshed, auth_version),
-            Rotation::Skip | Rotation::Ended => return Ok(()),
-        };
+    let (mut access, refreshed, mut observed_version) = match rotate(
+        state, github, sealer, user_id, &authority, interval, false, None,
+    )
+    .await?
+    {
+        Rotation::Token {
+            access,
+            refreshed,
+            auth_version,
+        } => (access, refreshed, auth_version),
+        Rotation::Skip | Rotation::Ended => return Ok(()),
+    };
 
     let mut answer = github.membership(&access).await;
     if matches!(answer, Answer::Unauthorized(_)) && !refreshed {
@@ -399,8 +402,7 @@ async fn rotate(
     let now = Utc::now();
     // Another round may have checked this user while this one waited.
     let authority_matches = row.role_authority.as_deref() == Some(authority);
-    if row.role == "none" || (!force && authority_matches && row.role_checked_at > now - interval)
-    {
+    if row.role == "none" || (!force && authority_matches && row.role_checked_at > now - interval) {
         return Ok(Rotation::Skip);
     }
     let due = force || row.access_expires_at <= now + REFRESH_MARGIN;

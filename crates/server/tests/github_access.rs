@@ -17,11 +17,11 @@ use curator_server::{
     github::crypto::Sealer,
     settings,
 };
-use url::Url;
 use futures::future::join_all;
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use url::Url;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{any, body_string_contains, method, path, path_regex},
@@ -1530,7 +1530,10 @@ async fn stale_owner_read_returns_promptly_while_elevated_waits_and_fails_closed
     let client = reqwest::Client::new();
     let started = tokio::time::Instant::now();
     let dl = client
-        .get(format!("{}/r/private/api/v1/crates/demo/0.1.0/download", app.base))
+        .get(format!(
+            "{}/r/private/api/v1/crates/demo/0.1.0/download",
+            app.base
+        ))
         .bearer_auth(&read_token)
         .send()
         .await

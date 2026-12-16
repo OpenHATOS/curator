@@ -506,7 +506,10 @@ mod tests {
             panic!("expected lost");
         };
         assert_eq!(reason, "GitHub refused the token request: unknown_error");
-        assert!(!reason.contains("unexpected_lowercase_material"), "{reason}");
+        assert!(
+            !reason.contains("unexpected_lowercase_material"),
+            "{reason}"
+        );
     }
 
     #[tokio::test]

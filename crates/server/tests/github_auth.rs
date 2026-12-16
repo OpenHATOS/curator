@@ -716,7 +716,10 @@ async fn assert_html_page(response: reqwest::Response, expected_status: StatusCo
         "expected text/html content-type, got {content_type:?}"
     );
     assert_eq!(
-        response.headers().get(header::CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()),
+        response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
         Some("default-src 'none'")
     );
     let body = response.text().await.unwrap();
@@ -1075,10 +1078,11 @@ async fn member_reads_remote_repo_and_stats_without_upstream_userinfo(pool: PgPo
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let legacy_id: i64 = sqlx::query_scalar("SELECT id FROM repositories WHERE name = 'legacy-corp'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let legacy_id: i64 =
+        sqlx::query_scalar("SELECT id FROM repositories WHERE name = 'legacy-corp'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     sqlx::query(
         "INSERT INTO remote_index_state (repo_id, name_lower, last_checked_at, status, last_error) \
          VALUES ($1, 'serde', now(), 'error', \
@@ -1101,10 +1105,22 @@ async fn member_reads_remote_repo_and_stats_without_upstream_userinfo(pool: PgPo
             }
         };
 
-        let list: Value = get("/api/v1/admin/repos").send().await.unwrap().json().await.unwrap();
+        let list: Value = get("/api/v1/admin/repos")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let list_text = list.to_string();
-        assert!(!list_text.contains("supersecret"), "{auth} list leaked secret: {list_text}");
-        assert!(!list_text.contains("legacysecret"), "{auth} list leaked legacy secret: {list_text}");
+        assert!(
+            !list_text.contains("supersecret"),
+            "{auth} list leaked secret: {list_text}"
+        );
+        assert!(
+            !list_text.contains("legacysecret"),
+            "{auth} list leaked legacy secret: {list_text}"
+        );
         let corp = list
             .as_array()
             .unwrap()
@@ -1116,16 +1132,37 @@ async fn member_reads_remote_repo_and_stats_without_upstream_userinfo(pool: PgPo
             format!("http://127.0.0.1:{closed_port}/index/")
         );
 
-        let show: Value = get("/api/v1/admin/repos/corp").send().await.unwrap().json().await.unwrap();
+        let show: Value = get("/api/v1/admin/repos/corp")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(
             show["remote"]["upstream_index_url"],
             format!("http://127.0.0.1:{closed_port}/index/")
         );
 
-        let stats: Value = get("/api/v1/admin/stats").send().await.unwrap().json().await.unwrap();
+        let stats: Value = get("/api/v1/admin/stats")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let stats_text = stats.to_string();
-        assert!(!stats_text.contains("supersecret"), "{auth} stats leaked secret: {stats_text}");
-        assert!(!stats_text.contains("legacysecret"), "{auth} stats leaked legacy secret: {stats_text}");
-        assert!(!stats_text.contains("bot:"), "{auth} stats leaked username: {stats_text}");
+        assert!(
+            !stats_text.contains("supersecret"),
+            "{auth} stats leaked secret: {stats_text}"
+        );
+        assert!(
+            !stats_text.contains("legacysecret"),
+            "{auth} stats leaked legacy secret: {stats_text}"
+        );
+        assert!(
+            !stats_text.contains("bot:"),
+            "{auth} stats leaked username: {stats_text}"
+        );
     }
 }

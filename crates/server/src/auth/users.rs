@@ -213,12 +213,7 @@ pub async fn get_locked_by_github_id(
 /// # Errors
 ///
 /// Returns an error if the update fails.
-pub async fn set_role(
-    conn: &mut PgConnection,
-    id: i64,
-    role: Role,
-    authority: &str,
-) -> Result<()> {
+pub async fn set_role(conn: &mut PgConnection, id: i64, role: Role, authority: &str) -> Result<()> {
     sqlx::query(
         "UPDATE users SET role = $2, role_checked_at = now(), last_ok_check_at = now(), \
              auth_version = auth_version + 1, role_authority = $3 \
@@ -238,14 +233,13 @@ pub async fn set_role(
 /// # Errors
 ///
 /// Returns an error if any statement fails.
-pub async fn bump_auth_version_and_clear_sessions(
-    conn: &mut PgConnection,
-    id: i64,
-) -> Result<()> {
-    sqlx::query("UPDATE users SET role_checked_at = now(), auth_version = auth_version + 1 WHERE id = $1")
-        .bind(id)
-        .execute(&mut *conn)
-        .await?;
+pub async fn bump_auth_version_and_clear_sessions(conn: &mut PgConnection, id: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE users SET role_checked_at = now(), auth_version = auth_version + 1 WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("DELETE FROM sessions WHERE user_id = $1")
         .bind(id)
         .execute(&mut *conn)
