@@ -2,7 +2,13 @@
 //! mock upstream for the bootstrapped `crates-io` repo and, when asked, a mock
 //! GitHub. Enabled by the `testing` feature so other crates' tests can reuse it.
 
-use std::{future::IntoFuture, io::Write};
+use std::{
+    collections::HashMap,
+    future::IntoFuture,
+    io::Write,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use url::Url;
@@ -25,8 +31,8 @@ use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use wiremock::{
-    Mock, MockServer, ResponseTemplate,
-    matchers::{any, method, path, path_regex},
+    Mock, MockServer, Request, ResponseTemplate,
+    matchers::{any, body_string_contains, method, path, path_regex},
 };
 
 #[derive(Debug)]
@@ -71,7 +77,7 @@ pub async fn spawn_with_github(pool: PgPool, org: &str) -> TestApp {
 pub fn test_github_config(org: &str, mock: &Url) -> GithubConfig {
     GithubConfig {
         client_id: "test-client".into(),
-        client_secret: "test-secret".into(),
+        client_secret: TEST_CLIENT_SECRET.into(),
         org: org.into(),
         role_check_interval_secs: 3600,
         outage_grace_secs: 86400,
@@ -129,13 +135,117 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
     }
 }
 
+/// What the mock GitHub answers, per mock server (keyed by its URI). The mocks
+/// read it on every request, so a later call changes the answer without
+/// re-mounting or resetting anything.
+#[derive(Debug, Clone, Default)]
+struct MockAccount {
+    login: String,
+    id: i64,
+    /// The membership role for every org.
+    role: String,
+    /// Membership roles set for one org; they win over `role`.
+    org_roles: HashMap<String, String>,
+}
+
+static MOCK_ACCOUNTS: LazyLock<Mutex<HashMap<String, MockAccount>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const MOCK_ROLES: [&str; 5] = ["admin", "member", "pending", "none", "sso"];
+
 /// Makes the mock GitHub answer as `login` (id `id`) with membership `role`.
 /// `role` is `admin` or `member` (active), `pending`, `none` (404) or `sso`
-/// (403 with `X-GitHub-SSO`). The token and user endpoints carry no login, so
-/// the mock holds one user at a time: this replaces the previous one.
+/// (403 with `X-GitHub-SSO`). Calling it again replaces the account, and its
+/// per-org roles, so the server holds one user at a time. The server is not
+/// reset.
 pub async fn mock_github_user(github: &MockServer, login: &str, id: i64, role: &str) {
-    github.reset().await;
-    let membership = match role {
+    assert!(
+        MOCK_ROLES.contains(&role),
+        "unknown mock GitHub role {role}"
+    );
+    MOCK_ACCOUNTS.lock().expect("mock accounts").insert(
+        github.uri(),
+        MockAccount {
+            login: login.into(),
+            id,
+            role: role.into(),
+            org_roles: HashMap::new(),
+        },
+    );
+    mount_github_routes(github).await;
+}
+
+/// Changes the membership answer for `org` only. Other orgs keep the role from
+/// [`mock_github_user`]. Takes effect on the next request.
+pub async fn mock_github_set_role(github: &MockServer, org: &str, role: &str) {
+    assert!(
+        MOCK_ROLES.contains(&role),
+        "unknown mock GitHub role {role}"
+    );
+    MOCK_ACCOUNTS
+        .lock()
+        .expect("mock accounts")
+        .entry(github.uri())
+        .or_default()
+        .org_roles
+        .insert(org.into(), role.into());
+    mount_github_routes(github).await;
+}
+
+/// The account the mock at `uri` answers as. Unknown servers answer as no one.
+fn account(uri: &str) -> MockAccount {
+    MOCK_ACCOUNTS
+        .lock()
+        .expect("mock accounts")
+        .get(uri)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Mounts the token, user and membership endpoints for the mock at its URI.
+/// The mocks read the account on each request. Mounting again only adds copies
+/// with the same answers.
+async fn mount_github_routes(github: &MockServer) {
+    let uri = github.uri();
+    // The code exchange must carry the PKCE verifier, the redirect URI and the
+    // code. A request missing any of them matches nothing and fails the test.
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .and(body_string_contains("code="))
+        .and(body_string_contains("code_verifier="))
+        .and(body_string_contains("redirect_uri="))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(token_body("ghu_mock_access", "ghr_mock_refresh")),
+        )
+        .mount(github)
+        .await;
+
+    let user_uri = uri.clone();
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(move |_: &Request| {
+            let account = account(&user_uri);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": account.id, "login": account.login}))
+        })
+        .mount(github)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(move |request: &Request| {
+            let org = request.url.path().rsplit('/').next().unwrap_or_default();
+            let account = account(&uri);
+            let role = account.org_roles.get(org).unwrap_or(&account.role);
+            membership_reply(role)
+        })
+        .mount(github)
+        .await;
+}
+
+fn membership_reply(role: &str) -> ResponseTemplate {
+    match role {
         "admin" | "member" => {
             ResponseTemplate::new(200).set_body_json(json!({"state": "active", "role": role}))
         }
@@ -147,29 +257,37 @@ pub async fn mock_github_user(github: &MockServer, login: &str, id: i64, role: &
             "X-GitHub-SSO",
             "required; url=https://github.com/orgs/acme/sso",
         ),
-        other => panic!("unknown mock GitHub role {other}"),
-    };
-    Mock::given(method("POST"))
-        .and(path("/login/oauth/access_token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "access_token": "ghu_mock_access",
-            "expires_in": 28800,
-            "refresh_token": "ghr_mock_refresh",
-            "refresh_token_expires_in": 15_897_600,
-            "token_type": "bearer",
-        })))
-        .mount(github)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/user"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": id, "login": login})))
-        .mount(github)
-        .await;
-    Mock::given(method("GET"))
-        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
-        .respond_with(membership)
-        .mount(github)
-        .await;
+        _ => ResponseTemplate::new(500),
+    }
+}
+
+/// A token endpoint body, as GitHub returns it for an exchange or a refresh.
+#[must_use]
+pub fn token_body(access: &str, refresh: &str) -> serde_json::Value {
+    json!({
+        "access_token": access,
+        "expires_in": 28800,
+        "refresh_token": refresh,
+        "refresh_token_expires_in": 15_897_600,
+        "token_type": "bearer",
+    })
+}
+
+/// Polls `sql`, which must return one boolean, until it is true. Panics after
+/// `timeout`. Tests use it to wait for a background role check.
+pub async fn wait_until(pool: &PgPool, sql: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let done: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(pool)
+            .await
+            .expect("wait query");
+        if done {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for: {sql}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Starts a sign-in with `next` (`/start`) without following redirects. Returns
@@ -260,8 +378,9 @@ pub async fn github_login(app: &TestApp, login: &str) -> String {
     session
 }
 
-/// The key the test sealer derives from. Any value works.
-const TEST_CLIENT_SECRET: &str = "test-client-secret";
+/// The App client secret the test server uses. Tokens are sealed with it, so
+/// stored test tokens open in the server.
+pub const TEST_CLIENT_SECRET: &str = "test-secret";
 
 /// Creates a GitHub user with `role` and a live session, without calling
 /// GitHub. Returns the user id and the session cookie value. Send it as

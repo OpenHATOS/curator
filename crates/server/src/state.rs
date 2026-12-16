@@ -17,6 +17,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub upstream: Upstream,
     pub singleflight: SingleFlight,
+    /// Serialises GitHub role checks per user.
+    pub role_checks: SingleFlight,
     pub blobs: Arc<dyn BlobStore>,
     /// The GitHub App client. `Some` exactly when `[github]` is configured.
     pub github: Option<github::Client>,
@@ -48,6 +50,7 @@ impl AppState {
             config: Arc::new(config),
             upstream,
             singleflight: SingleFlight::default(),
+            role_checks: SingleFlight::default(),
             blobs,
             github,
             sealer,

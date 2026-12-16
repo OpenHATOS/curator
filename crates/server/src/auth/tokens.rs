@@ -75,22 +75,31 @@ pub async fn create(
     Ok((info, token))
 }
 
+/// A token that verified: its principal before any capping by the creator's
+/// role, and the GitHub user who created it (`None` for tokens made by the
+/// password admin, or before GitHub sign-in existed).
+#[derive(Debug)]
+pub struct Verified {
+    pub principal: Principal,
+    pub created_by_user_id: Option<i64>,
+}
+
 /// Look up a raw token. Returns `None` when the token is unknown, revoked or
 /// expired. Records the use, but writes `last_used_at` at most once a minute.
 ///
 /// # Errors
 ///
 /// Returns an error if a query fails or a stored scope name is unknown.
-pub async fn verify(pool: &PgPool, raw: &str) -> Result<Option<Principal>> {
-    let row: Option<(i64, String, Vec<String>)> = sqlx::query_as(
-        "SELECT id, name, scopes FROM api_tokens \
+pub async fn verify(pool: &PgPool, raw: &str) -> Result<Option<Verified>> {
+    let row: Option<(i64, String, Vec<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT id, name, scopes, created_by_user_id FROM api_tokens \
          WHERE token_hash = $1 AND revoked_at IS NULL \
            AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(sha256_hex(raw))
     .fetch_optional(pool)
     .await?;
-    let Some((id, name, scopes)) = row else {
+    let Some((id, name, scopes, created_by_user_id)) = row else {
         return Ok(None);
     };
 
@@ -106,7 +115,10 @@ pub async fn verify(pool: &PgPool, raw: &str) -> Result<Option<Principal>> {
         tracing::warn!(token_id = id, error = %err, "could not record token use");
     }
 
-    Ok(Some(Principal::token(&name, parse_scopes(&scopes)?)))
+    Ok(Some(Verified {
+        principal: Principal::token(&name, parse_scopes(&scopes)?),
+        created_by_user_id,
+    }))
 }
 
 /// List tokens that have not been revoked. Secrets are never included.

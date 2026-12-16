@@ -1,0 +1,557 @@
+//! Keeping GitHub org roles current: periodic re-checks, refresh-token rotation,
+//! the outage rule, and token scopes capped by the creator. Time is moved with
+//! SQL on the `users` and `api_tokens` rows, never with sleeps. Background
+//! checks are awaited with `wait_until`.
+
+mod common;
+
+use std::time::Duration;
+
+use curator_core::{api::Me, scope::Scope};
+use curator_server::{
+    auth::{Role, tokens, users},
+    settings,
+};
+use futures::future::join_all;
+use reqwest::{StatusCode, header};
+use serde_json::json;
+use sqlx::PgPool;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{any, body_string_contains, method, path, path_regex},
+};
+
+use common::{
+    TestApp, get_index, insert_github_user, mock_github_set_role, mock_github_user, publish,
+    spawn_with_github, token_body, wait_until,
+};
+
+const ME: &str = "/api/v1/auth/me";
+const AUDIT: &str = "/api/v1/admin/audit";
+const REPOS: &str = "/api/v1/admin/repos";
+const WAIT: Duration = Duration::from_secs(5);
+
+fn gh(app: &TestApp) -> &MockServer {
+    app.github.as_ref().expect("GitHub mock")
+}
+
+async fn status_with_cookie(app: &TestApp, cookie: &str, path: &str) -> StatusCode {
+    reqwest::Client::new()
+        .get(format!("{}{path}", app.base))
+        .header(header::COOKIE, format!("curator_session={cookie}"))
+        .send()
+        .await
+        .expect("request")
+        .status()
+}
+
+async fn status_with_token(app: &TestApp, token: &str, path: &str) -> StatusCode {
+    reqwest::Client::new()
+        .get(format!("{}{path}", app.base))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("request")
+        .status()
+}
+
+async fn me_role(app: &TestApp, cookie: &str) -> String {
+    let me: Me = reqwest::Client::new()
+        .get(format!("{}{ME}", app.base))
+        .header(header::COOKIE, format!("curator_session={cookie}"))
+        .send()
+        .await
+        .expect("request")
+        .json()
+        .await
+        .expect("me body");
+    me.role
+}
+
+/// Sets columns of one user row, to move time forward. `set` is SQL such as
+/// `role_checked_at = now() - interval '2 hours'`.
+async fn age_user(pool: &PgPool, user_id: i64, set: &str) {
+    let sql = format!("UPDATE users SET {set} WHERE id = $1");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("age user");
+}
+
+/// A token made by `user_id` (or by no one, when `None`).
+async fn token_for(pool: &PgPool, user_id: Option<i64>, scopes: &[Scope]) -> String {
+    let (info, raw) = tokens::create(pool, "ci", scopes, None)
+        .await
+        .expect("token");
+    if let Some(user_id) = user_id {
+        sqlx::query("UPDATE api_tokens SET created_by_user_id = $1 WHERE id = $2")
+            .bind(user_id)
+            .bind(info.id)
+            .execute(pool)
+            .await
+            .expect("set creator");
+    }
+    raw
+}
+
+/// Every membership call the mock GitHub has received.
+async fn membership_calls(github: &MockServer) -> usize {
+    github
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|request| request.url.path().contains("/memberships/"))
+        .count()
+}
+
+/// Makes every membership call fail with 500, which is what an outage looks
+/// like. It outranks the default answers.
+async fn github_down(github: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/user/memberships/orgs/[^/]+$"))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(github)
+        .await;
+}
+
+/// Fails the test if GitHub is called at all.
+async fn no_github_calls(github: &MockServer) {
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(github)
+        .await;
+}
+
+fn role_check_done(user_id: i64) -> String {
+    format!("SELECT role_checked_at > now() - interval '1 hour' FROM users WHERE id = {user_id}")
+}
+
+#[sqlx::test]
+async fn fresh_role_makes_no_github_call(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    no_github_calls(gh(&app)).await;
+    let (_, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::OK
+    );
+    assert_eq!(me_role(&app, &cookie).await, "owner");
+}
+
+#[sqlx::test]
+async fn stale_role_served_then_rechecked_in_background(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "member").await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours'",
+    )
+    .await;
+
+    // Served on the stored role while the check runs in the background.
+    assert_eq!(me_role(&app, &cookie).await, "owner");
+    wait_until(
+        &pool,
+        &format!("SELECT role = 'member' FROM users WHERE id = {user_id}"),
+        WAIT,
+    )
+    .await;
+    assert_eq!(me_role(&app, &cookie).await, "member");
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test]
+async fn demotion_drops_admin(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "octo", 1, "admin").await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let admin_token = token_for(&pool, Some(user_id), &[Scope::Admin]).await;
+    let legacy_token = token_for(&pool, None, &[Scope::Admin]).await;
+    // Stale for more than a day: the request waits for the check.
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours'",
+    )
+    .await;
+    mock_github_set_role(gh(&app), "acme", "member").await;
+
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::FORBIDDEN,
+        "the demoted owner loses admin at once"
+    );
+    assert_eq!(
+        status_with_cookie(&app, &cookie, REPOS).await,
+        StatusCode::OK
+    );
+    // The owner's admin token is capped to what the owner now holds.
+    assert_eq!(
+        status_with_token(&app, &admin_token, AUDIT).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status_with_token(&app, &admin_token, REPOS).await,
+        StatusCode::OK
+    );
+    // A token with no creator keeps its scopes.
+    assert_eq!(
+        status_with_token(&app, &legacy_token, AUDIT).await,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test]
+async fn removal_deletes_sessions_and_blocks_tokens(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    mock_github_user(gh(&app), "mona", 2, "none").await;
+    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours'",
+    )
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&app, &cookie, REPOS).await,
+        StatusCode::UNAUTHORIZED,
+        "the session is refused once GitHub reports the removal"
+    );
+    assert_eq!(
+        status_with_token(&app, &token, REPOS).await,
+        StatusCode::FORBIDDEN,
+        "the token of a removed creator is refused"
+    );
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count sessions");
+    assert_eq!(sessions, 0);
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'auth.role_lost'")
+            .fetch_one(&pool)
+            .await
+            .expect("count audit");
+    assert_eq!(audited, 1);
+}
+
+#[sqlx::test]
+async fn refresh_rejected_is_lost(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "error": "bad_refresh_token",
+            "error_description": "The refresh token is invalid",
+        })))
+        .with_priority(1)
+        .expect(1)
+        .mount(github)
+        .await;
+    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '25 hours', \
+         access_token_expires_at = now() - interval '1 minute'",
+    )
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&app, &cookie, ME).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let reason: String = sqlx::query_scalar(
+        "SELECT details->>'reason' FROM audit_log WHERE action = 'auth.role_lost'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("audit row");
+    assert!(reason.contains("bad_refresh_token"), "{reason}");
+}
+
+#[sqlx::test]
+async fn outage_within_grace_keeps_owner(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    github_down(gh(&app)).await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours'",
+    )
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::OK,
+        "last good check is recent, so admin is kept"
+    );
+    wait_until(&pool, &role_check_done(user_id), WAIT).await;
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::OK,
+        "still within the grace period after the failed check"
+    );
+    assert_eq!(me_role(&app, &cookie).await, "owner");
+}
+
+#[sqlx::test]
+async fn outage_past_grace_keeps_read_drops_publish(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    github_down(gh(&app)).await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    let token = token_for(&pool, Some(user_id), &[Scope::Read, Scope::Publish]).await;
+    assert!(
+        publish(&app, "private", "demo", "0.1.0", "[]", &token)
+            .await
+            .status()
+            .is_success(),
+        "the owner's publish token works before the outage"
+    );
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours', \
+         last_ok_check_at = now() - interval '25 hours'",
+    )
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&app, &cookie, REPOS).await,
+        StatusCode::OK,
+        "read never expires during an outage"
+    );
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::FORBIDDEN,
+        "admin expires after the grace period"
+    );
+    assert_eq!(status_with_token(&app, &token, REPOS).await, StatusCode::OK);
+    assert_eq!(
+        publish(&app, "private", "demo", "0.2.0", "[]", &token)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+        "publish expires after the grace period"
+    );
+}
+
+#[sqlx::test]
+async fn unreachable_backs_off_60s(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    github_down(github).await;
+    let (user_id, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '2 hours', \
+         last_ok_check_at = now() - interval '2 hours'",
+    )
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::OK
+    );
+    wait_until(&pool, &role_check_done(user_id), WAIT).await;
+    assert_eq!(membership_calls(github).await, 1);
+    // The next check is due 60 s after the failed one, so the stored check
+    // time is one hour minus 60 s old: fresh for a minute.
+    let backoff: bool = sqlx::query_scalar(
+        "SELECT role_checked_at BETWEEN now() - interval '3550 seconds' \
+             AND now() - interval '3530 seconds' FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("backoff");
+    assert!(backoff, "unreachable sets only role_checked_at, 60 s short");
+    let last_ok_unchanged: bool = sqlx::query_scalar(
+        "SELECT last_ok_check_at < now() - interval '1 hour' FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("last ok");
+    assert!(
+        last_ok_unchanged,
+        "last_ok_check_at is not moved by a failed check"
+    );
+
+    // Still inside the backoff: no new call.
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::OK
+    );
+    assert_eq!(membership_calls(github).await, 1);
+
+    // Once the backoff has passed, the next request checks again.
+    age_user(
+        &pool,
+        user_id,
+        "role_checked_at = now() - interval '3601 seconds'",
+    )
+    .await;
+    assert_eq!(
+        status_with_cookie(&app, &cookie, AUDIT).await,
+        StatusCode::OK
+    );
+    wait_until(&pool, &role_check_done(user_id), WAIT).await;
+    assert_eq!(membership_calls(github).await, 2);
+}
+
+#[sqlx::test]
+async fn refresh_is_single_flight_and_rotates(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let github = gh(&app);
+    mock_github_user(github, "mona", 2, "member").await;
+    // insert_github_user stores `ghr_test_refresh` as the refresh token.
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=ghr_test_refresh"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(token_body("ghu_rotated_1", "ghr_rotated_1")),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(github)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=ghr_rotated_1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(token_body("ghu_rotated_2", "ghr_rotated_2")),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(github)
+        .await;
+
+    let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    let expired_and_stale = "role_checked_at = now() - interval '2 hours', \
+         access_token_expires_at = now() - interval '1 minute'";
+    age_user(&pool, user_id, expired_and_stale).await;
+
+    let client = reqwest::Client::new();
+    let requests = (0..10).map(|_| {
+        let client = client.clone();
+        let url = format!("{}{ME}", app.base);
+        let cookie = cookie.clone();
+        tokio::spawn(async move {
+            client
+                .get(url)
+                .header(header::COOKIE, format!("curator_session={cookie}"))
+                .send()
+                .await
+                .expect("request")
+                .status()
+        })
+    });
+    for status in join_all(requests).await {
+        assert_eq!(status.expect("task"), StatusCode::OK);
+    }
+    wait_until(
+        &pool,
+        &format!(
+            "SELECT role_checked_at > now() - interval '1 hour' \
+                 AND access_token_expires_at > now() FROM users WHERE id = {user_id}"
+        ),
+        WAIT,
+    )
+    .await;
+
+    // The next refresh must present the rotated token, not the original.
+    age_user(&pool, user_id, expired_and_stale).await;
+    assert_eq!(status_with_cookie(&app, &cookie, ME).await, StatusCode::OK);
+    wait_until(
+        &pool,
+        &format!(
+            "SELECT role_checked_at > now() - interval '1 hour' \
+                 AND access_token_expires_at > now() FROM users WHERE id = {user_id}"
+        ),
+        WAIT,
+    )
+    .await;
+    // Both refresh mocks expect exactly one call, checked when the server drops.
+    github.verify().await;
+}
+
+#[sqlx::test]
+async fn undecryptable_tokens_require_reauth(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    no_github_calls(gh(&app)).await;
+    // A: the access token cannot be opened and is still valid.
+    let (first, first_cookie) = insert_github_user(&pool, "mona", Role::Member).await;
+    age_user(
+        &pool,
+        first,
+        "role_checked_at = now() - interval '25 hours', access_token_enc = 'not-sealed'",
+    )
+    .await;
+    // B: the access token has expired and the refresh token cannot be opened.
+    let (second, second_cookie) = insert_github_user(&pool, "octo", Role::Member).await;
+    age_user(
+        &pool,
+        second,
+        "role_checked_at = now() - interval '25 hours', \
+         access_token_expires_at = now() - interval '1 minute', \
+         refresh_token_enc = 'not-sealed'",
+    )
+    .await;
+
+    assert_eq!(
+        status_with_cookie(&app, &first_cookie, ME).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status_with_cookie(&app, &second_cookie, ME).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'auth.reauth_required'")
+            .fetch_one(&pool)
+            .await
+            .expect("count audit");
+    assert_eq!(audited, 2);
+}
+
+#[sqlx::test]
+async fn anonymous_read_never_calls_github(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    no_github_calls(gh(&app)).await;
+    let mut current = settings::get(&pool).await.expect("settings");
+    current.require_auth_for_read = false;
+    settings::put(&pool, &current).await.expect("save settings");
+
+    let (status, _) = get_index(&app, "private", "serde", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "anonymous read is served");
+
+    // A token whose creator has lost access is served as anonymous on a public
+    // read, and GitHub is not asked.
+    let (user_id, _) = insert_github_user(&pool, "mona", Role::Member).await;
+    let token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
+    users::lose_access(&pool, user_id, "auth.role_lost", "removed")
+        .await
+        .expect("lose access");
+    let (status, _) = get_index(&app, "private", "serde", Some(&token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "served as if anonymous");
+}

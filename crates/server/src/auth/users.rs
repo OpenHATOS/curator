@@ -7,7 +7,7 @@ use std::fmt;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 
 use super::Role;
 use crate::audit;
@@ -109,20 +109,39 @@ pub async fn upsert(
     Ok(id)
 }
 
+const USER_COLUMNS: &str = "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
+     access_token_enc, access_token_expires_at, refresh_token_enc, \
+     refresh_token_expires_at \
+     FROM users WHERE id = $1";
+
 /// The user with this id, if any.
 ///
 /// # Errors
 ///
 /// Returns an error if the query fails.
 pub async fn get(pool: &PgPool, id: i64) -> Result<Option<UserRow>> {
+    let row = sqlx::query_as(USER_COLUMNS)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row)
+}
+
+/// The user with this id, locked for the rest of the transaction (`FOR
+/// UPDATE`). Two role checks of one user cannot interleave on the rows.
+///
+/// # Errors
+///
+/// Returns an error if the query fails.
+pub async fn get_locked(conn: &mut PgConnection, id: i64) -> Result<Option<UserRow>> {
     let row = sqlx::query_as(
         "SELECT id, github_id, login, role, role_checked_at, last_ok_check_at, \
              access_token_enc, access_token_expires_at, refresh_token_enc, \
              refresh_token_expires_at \
-         FROM users WHERE id = $1",
+         FROM users WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await?;
     Ok(row)
 }
@@ -132,21 +151,58 @@ pub async fn get(pool: &PgPool, id: i64) -> Result<Option<UserRow>> {
 /// # Errors
 ///
 /// Returns an error if the update fails.
-pub async fn set_role(pool: &PgPool, id: i64, role: Role) -> Result<()> {
+pub async fn set_role(conn: &mut PgConnection, id: i64, role: Role) -> Result<()> {
     sqlx::query(
         "UPDATE users SET role = $2, role_checked_at = now(), last_ok_check_at = now() \
          WHERE id = $1",
     )
     .bind(id)
     .bind(role.as_str())
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
 
+/// Stores a refreshed token pair. GitHub refresh tokens are single-use, so the
+/// old pair must be replaced in the same transaction as the refresh.
+///
+/// # Errors
+///
+/// Returns an error if the update fails.
+pub async fn store_tokens(conn: &mut PgConnection, id: i64, pair: &SealedPair) -> Result<()> {
+    sqlx::query(
+        "UPDATE users SET access_token_enc = $2, access_token_expires_at = $3, \
+             refresh_token_enc = $4, refresh_token_expires_at = $5 \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&pair.access_token_enc)
+    .bind(pair.access_expires_at)
+    .bind(&pair.refresh_token_enc)
+    .bind(pair.refresh_expires_at)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Sets when the role was last checked. A check that could not reach GitHub
+/// uses this to wait before it retries.
+///
+/// # Errors
+///
+/// Returns an error if the update fails.
+pub async fn set_checked_at(conn: &mut PgConnection, id: i64, at: DateTime<Utc>) -> Result<()> {
+    sqlx::query("UPDATE users SET role_checked_at = $2 WHERE id = $1")
+        .bind(id)
+        .bind(at)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Takes away a user's access. In one transaction: the role becomes `none`,
-/// the user's sessions are deleted, and `audit_action` is written with the
-/// actor `github:<login>`.
+/// the check time is now, the user's sessions are deleted, and `audit_action`
+/// is written with the actor `github:<login>`.
 ///
 /// # Errors
 ///
@@ -154,23 +210,40 @@ pub async fn set_role(pool: &PgPool, id: i64, role: Role) -> Result<()> {
 /// changes in that case.
 pub async fn lose_access(pool: &PgPool, id: i64, audit_action: &str, reason: &str) -> Result<()> {
     let mut tx = pool.begin().await?;
-    let login: String =
-        sqlx::query_scalar("UPDATE users SET role = 'none' WHERE id = $1 RETURNING login")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+    lose_access_in(&mut tx, id, audit_action, reason).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`lose_access`] inside the caller's transaction, so a role check can lock
+/// the user row and take away access in one commit.
+///
+/// # Errors
+///
+/// Returns an error if the user does not exist or any statement fails.
+pub async fn lose_access_in(
+    conn: &mut PgConnection,
+    id: i64,
+    audit_action: &str,
+    reason: &str,
+) -> Result<()> {
+    let login: String = sqlx::query_scalar(
+        "UPDATE users SET role = 'none', role_checked_at = now() WHERE id = $1 RETURNING login",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
     sqlx::query("DELETE FROM sessions WHERE user_id = $1")
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     audit::record(
-        &mut *tx,
+        &mut *conn,
         &format!("github:{login}"),
         audit_action,
         &login,
         json!({ "reason": reason }),
     )
     .await?;
-    tx.commit().await?;
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Authentication and authorization: API tokens, web sessions (the password
 //! admin and GitHub users) and the scope checks every route uses.
 
+pub mod access;
 pub mod extract;
 pub mod github_login;
 pub mod session;
@@ -80,6 +81,8 @@ pub struct Principal {
     /// `github:<login>` for a GitHub user, `admin` for the password admin,
     /// `token:<name>` for an API token.
     pub actor: String,
+    /// The scopes held now: for a GitHub user the current org role, for a
+    /// token its own scopes capped by its creator (see [`access`]).
     pub scopes: Vec<Scope>,
     /// The `users` row of a GitHub user. `None` for the password admin and
     /// for tokens.
