@@ -106,9 +106,18 @@ function overrideItems(version: CrateVersion) {
   ]
 }
 
+// The server's spelling of the crate name, which can differ in case from the URL.
+const displayName = computed(() => detail.value?.name ?? crateName.value)
+
 const deleteOpen = ref(false)
 const deleteTarget = ref('')
 const deleting = ref(false)
+
+const deleteMessage = computed(() => {
+  const base = `Version ${deleteTarget.value} of ${displayName.value} will be removed from ${repoName.value}. Its blob stays on disk.`
+  if (detail.value?.versions.length !== 1) return base
+  return `${base} This is the last version. The name stays reserved by ${detail.value.repo} until you release it.`
+})
 
 function askDelete(version: string) {
   deleteTarget.value = version
@@ -264,7 +273,7 @@ async function releaseName() {
     <ConfirmTyped
       v-model:open="deleteOpen"
       title="Delete version?"
-      :message="`Version ${deleteTarget} of ${crateName} will be removed from ${repoName}. Its blob stays on disk.`"
+      :message="deleteMessage"
       :expected="deleteTarget"
       confirm-label="Delete version"
       :loading="deleting"
@@ -274,8 +283,8 @@ async function releaseName() {
     <ConfirmTyped
       v-model:open="releaseOpen"
       title="Release name?"
-      :message="`Release ${crateName} from ${repoName}. Lower-precedence repositories can then serve this name.`"
-      :expected="crateName"
+      :message="`Release ${displayName} from ${repoName}. Lower-precedence repositories can then serve this name.`"
+      :expected="displayName"
       confirm-label="Release name"
       :loading="releasing"
       @confirm="releaseName"

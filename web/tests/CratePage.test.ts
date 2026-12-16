@@ -249,4 +249,70 @@ describe('crate page', () => {
     expect(wrapper.find('table').exists()).toBe(true)
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('override-1.0.0'))
   })
+
+  it('delete_warns_when_it_is_the_last_version', async () => {
+    registerEndpoint('/api/v1/admin/repos/private', () => localRepo)
+    registerEndpoint('/api/v1/admin/repos/private/crates/serde', () =>
+      detail('private', [version({ version: '1.0.0' })]),
+    )
+
+    const wrapper = await mountPage('/crates/private/serde')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1.0.0'))
+
+    pageButton(wrapper, 'Delete version').trigger('click')
+    await vi.waitFor(() => expect(openDialog()).toBeDefined())
+    expect(openDialog()!.textContent).toContain(
+      'This is the last version. The name stays reserved by private until you release it.',
+    )
+  })
+
+  it('delete_does_not_warn_when_other_versions_remain', async () => {
+    registerEndpoint('/api/v1/admin/repos/private', () => localRepo)
+    registerEndpoint('/api/v1/admin/repos/private/crates/serde', () =>
+      detail('private', [version({ version: '1.0.0' }), version({ version: '1.1.0' })]),
+    )
+
+    const wrapper = await mountPage('/crates/private/serde')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1.1.0'))
+
+    wrapper.findAll('button').find((item) => item.attributes('aria-label') === 'Delete version 1.0.0')!.trigger('click')
+    await vi.waitFor(() => expect(openDialog()).toBeDefined())
+    expect(openDialog()!.textContent).not.toContain('This is the last version.')
+  })
+
+  it('release_confirm_uses_the_server_name_casing', async () => {
+    const deletes: string[] = []
+    registerEndpoint('/api/v1/admin/repos/private', () => localRepo)
+    registerEndpoint('/api/v1/admin/repos/private/crates/serde', () => ({
+      ...detail('private', []),
+      name: 'Serde',
+    }))
+    registerEndpoint('/api/v1/admin/repos/private/crates/serde', {
+      method: 'DELETE',
+      handler: (event) => {
+        deletes.push('DELETE')
+        setResponseStatus(event, 204)
+        return null
+      },
+    })
+
+    const wrapper = await mountPage('/crates/private/serde')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('reserved by private'))
+
+    pageButton(wrapper, 'Release name').trigger('click')
+    await vi.waitFor(() => expect(openDialog()).toBeDefined())
+    expect(openDialog()!.textContent).toContain('Serde')
+
+    const input = openDialog()!.querySelector('input') as HTMLInputElement
+    input.value = 'serde'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await pause(10)
+    expect(dialogButton('Release name').disabled).toBe(true)
+
+    input.value = 'Serde'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect(dialogButton('Release name').disabled).toBe(false))
+    dialogButton('Release name').click()
+    await vi.waitFor(() => expect(deletes).toEqual(['DELETE']))
+  })
 })
