@@ -641,3 +641,37 @@ async fn openapi_lists_admin_paths(pool: PgPool) {
         assert!(schemas.contains_key(name), "missing schema {name}");
     }
 }
+
+/// Every error body is the cargo error shape, including axum's own rejections.
+#[sqlx::test]
+async fn malformed_admin_json_is_a_json_error(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/v1/admin/repos", app.base))
+        .bearer_auth(&app.admin_token)
+        .header("content-type", "application/json")
+        .body("{not json")
+        .send()
+        .await
+        .expect("admin request");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.expect("JSON error body");
+    assert!(
+        body["errors"][0]["detail"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn wrong_method_on_admin_route_is_a_json_405(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let (status, body) = send(&app, Method::PATCH, "/api/v1/admin/repos", None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        body["errors"][0]["detail"],
+        json!("method not allowed"),
+        "{body}"
+    );
+}

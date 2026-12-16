@@ -17,6 +17,7 @@ pub mod static_ui;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, State},
+    middleware,
     routing::get,
 };
 use utoipa::OpenApi;
@@ -29,7 +30,9 @@ pub fn build_router(state: AppState) -> Router {
     let publish_limit = state.config.max_publish_bytes;
     let ui = static_ui::router(state.config.static_dir.as_deref());
     let (api, openapi) = api_router().split_for_parts();
-    Router::new()
+    // The JSON error shape covers the API and cargo routes. The UI fallback is
+    // outside it.
+    let routes = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(api)
@@ -38,6 +41,9 @@ pub fn build_router(state: AppState) -> Router {
             "/r/{repo}",
             cargo_api::router().layer(DefaultBodyLimit::max(publish_limit)),
         )
+        .layer(middleware::from_fn(error::json_error_bodies));
+    Router::new()
+        .merge(routes)
         .with_state(state)
         .fallback_service(ui)
 }

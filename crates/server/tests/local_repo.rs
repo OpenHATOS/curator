@@ -388,3 +388,41 @@ async fn anonymous_publish_rejected_before_body_is_read(pool: PgPool) {
     let head = String::from_utf8_lossy(&buf[..read]);
     assert!(head.starts_with("HTTP/1.1 401"), "{head}");
 }
+
+#[sqlx::test]
+async fn bad_search_query_is_a_json_400(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let response = reqwest::Client::new()
+        .get(format!("{}/r/private/api/v1/crates?per_page=abc", app.base))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("search request");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.expect("JSON error body");
+    assert!(
+        body["errors"][0]["detail"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn wrong_method_on_cargo_route_is_a_json_405(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let response = reqwest::Client::new()
+        .get(format!("{}/r/private/api/v1/crates/new", app.base))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(response.headers().contains_key(header::ALLOW));
+    let body: Value = response.json().await.expect("JSON error body");
+    assert_eq!(
+        body["errors"][0]["detail"],
+        json!("method not allowed"),
+        "{body}"
+    );
+}

@@ -3,10 +3,16 @@
 
 use axum::{
     Json,
+    body::{Body, to_bytes},
+    extract::Request,
     http::{HeaderValue, StatusCode, header},
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 use serde_json::json;
+
+/// Largest error body that is rewritten. Axum's rejections are short.
+const ERROR_BODY_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug)]
 pub enum AppError {
@@ -90,6 +96,47 @@ impl IntoResponse for AppError {
         }
         response
     }
+}
+
+/// Rewrites a non-JSON error response into the cargo error shape. Axum's own
+/// rejections (a bad JSON body, a bad query or path) and its default 405 are
+/// plain text, so they get the same `{"errors":[{"detail":...}]}` body as the
+/// errors the handlers return.
+pub async fn json_error_bodies(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    let status = response.status();
+    let is_error = status.is_client_error() || status.is_server_error();
+    let is_json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if !is_error || is_json {
+        return response;
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let text = match to_bytes(body, ERROR_BODY_LIMIT).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+        Err(_) => String::new(),
+    };
+    let detail = if text.is_empty() {
+        status
+            .canonical_reason()
+            .unwrap_or("error")
+            .to_ascii_lowercase()
+    } else {
+        text
+    };
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(
+        parts,
+        Body::from(json!({ "errors": [{ "detail": detail }] }).to_string()),
+    )
 }
 
 #[cfg(test)]
