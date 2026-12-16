@@ -1689,7 +1689,8 @@ async fn null_authority_outage_backs_off_without_blocking_every_request(pool: Pg
     let app = spawn_with_github(pool.clone(), "acme").await;
     let github = gh(&app);
     // Simulate a 0002-style user row whose role_authority is NULL.
-    let (user_id, cookie) = insert_github_user_with_authority(&pool, None, "octo", Role::Owner).await;
+    let (user_id, cookie) =
+        insert_github_user_with_authority(&pool, None, "octo", Role::Owner).await;
     let token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
 
     // GitHub hangs for 600ms and returns 500.
@@ -1700,7 +1701,10 @@ async fn null_authority_outage_backs_off_without_blocking_every_request(pool: Pg
         .await;
 
     // First request attempts confirmation and waits on GitHub.
-    assert_eq!(status_with_cookie(&app, &cookie, ME).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status_with_cookie(&app, &cookie, ME).await,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(membership_calls(github).await, 1);
     let authority_after_outage: Option<String> =
         sqlx::query_scalar("SELECT role_authority FROM users WHERE id = $1")
@@ -1715,8 +1719,14 @@ async fn null_authority_outage_backs_off_without_blocking_every_request(pool: Pg
 
     // Subsequent requests during the 60s backoff must NOT block on GitHub.
     let started = tokio::time::Instant::now();
-    assert_eq!(status_with_cookie(&app, &cookie, ME).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(status_with_token(&app, &token, REPOS).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status_with_cookie(&app, &cookie, ME).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status_with_token(&app, &token, REPOS).await,
+        StatusCode::FORBIDDEN
+    );
     assert!(
         started.elapsed() < Duration::from_millis(300),
         "requests during outage backoff must not block on GitHub, took {:?}",

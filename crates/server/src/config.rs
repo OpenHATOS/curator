@@ -89,6 +89,10 @@ impl GithubConfig {
     /// app credentials (`api_url`, `web_url`, `client_id`, and a keyed digest of
     /// `client_secret`). Changing this requires fresh sign-in without sending
     /// old tokens to the new endpoint.
+    ///
+    /// # Panics
+    ///
+    /// Never: 32 bytes is a valid HKDF-SHA256 output length.
     #[must_use]
     pub fn issuer_key(&self) -> String {
         let hkdf = Hkdf::<Sha256>::new(None, self.client_secret.as_bytes());

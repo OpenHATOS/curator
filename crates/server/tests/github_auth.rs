@@ -1301,11 +1301,12 @@ async fn callback_session_and_login_audit_are_committed_with_decision(pool: PgPo
         .await
         .expect("sessions");
     assert_eq!(sessions_after_a, 1);
-    let login_audit_id: i64 =
-        sqlx::query_scalar("SELECT id FROM audit_log WHERE action = 'auth.login' ORDER BY id DESC LIMIT 1")
-            .fetch_one(&pool)
-            .await
-            .expect("auth.login audit");
+    let login_audit_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM audit_log WHERE action = 'auth.login' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("auth.login audit");
 
     // Denial B runs immediately after; A's session must be gone and ordered before denial.
     mock_github_set_role(github, "acme", "none").await;
@@ -1355,11 +1356,10 @@ async fn stats_and_index_backoff_scrub_legacy_userinfo_with_legal_punctuation(po
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let repo_id: i64 =
-        sqlx::query_scalar("SELECT id FROM repositories WHERE name = 'punct-corp'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let repo_id: i64 = sqlx::query_scalar("SELECT id FROM repositories WHERE name = 'punct-corp'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO remote_index_state (repo_id, name_lower, last_checked_at, status, last_error) \
          VALUES ($1, 'serde', now(), 'error', \
