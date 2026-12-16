@@ -5,8 +5,9 @@ export default defineNuxtConfig({
   modules: ['@nuxt/ui', '@nuxt/eslint'],
   devtools: { enabled: false },
   icon: {
-    // Bundle the icons the UI needs at runtime, such as the Nuxt UI spinner, so
-    // the browser never fetches icons from the Iconify API.
+    // The browser never fetches icons from the Iconify API: anything not bundled
+    // below is an error, not a runtime CDN request.
+    fallbackToApi: false,
     clientBundle: {
       scan: true,
       icons: [
