@@ -4,7 +4,7 @@
 pub mod config;
 mod error;
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use curator_core::api::{
     AuditEntry, CrateDetail, CrateSummary, CreateRepo, CreateToken, CreatedToken, Login, Me, Page,
@@ -19,6 +19,20 @@ use error::api_detail;
 
 /// Name of the session cookie the server sets at login.
 const SESSION_COOKIE: &str = "curator_session";
+
+/// Connecting to a dead or blackholed host gives up after this long.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A whole request, including reading the body, gives up after this long.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The HTTP client behind every request, with the timeouts above.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .expect("HTTP client with static settings")
+}
 
 /// A client for one curator server, authenticated by a token or a session
 /// cookie.
@@ -44,7 +58,7 @@ impl Client {
     #[must_use]
     pub fn new(base: Url, token: Option<String>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: http_client(),
             base,
             token,
             cookie: None,
@@ -55,7 +69,7 @@ impl Client {
     #[must_use]
     pub fn with_cookie(base: Url, cookie: String) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: http_client(),
             base,
             token: None,
             cookie: Some(cookie),

@@ -147,3 +147,23 @@ async fn unreachable() {
         "message was {err}"
     );
 }
+
+/// 10.255.255.1 is a blackhole here: connects hang rather than fail. The
+/// client must give up on its own (connect timeout 5 s) and report
+/// `Unreachable`, well before the outer 20 s limit.
+#[tokio::test]
+async fn blackholed_host_is_unreachable_within_timeout() {
+    let client = Client::new(
+        Url::parse("http://10.255.255.1:8080/").expect("base URL"),
+        None,
+    );
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(20), client.list_repos())
+        .await
+        .expect("the client must fail within 20 s instead of hanging");
+
+    assert!(
+        matches!(result, Err(ClientError::Unreachable { .. })),
+        "{result:?}"
+    );
+}
