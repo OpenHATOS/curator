@@ -13,7 +13,8 @@ E2E_DB_URL="${ADMIN_DB_URL%/*}/curator_web_e2e"
 PORT=18090
 BASE="http://127.0.0.1:$PORT"
 GITHUB_STUB_PORT=18091
-GITHUB_STUB_BASE="http://127.0.0.1:$GITHUB_STUB_PORT"
+GITHUB_STUB_WEB_BASE="http://localhost:$GITHUB_STUB_PORT"
+GITHUB_STUB_API_BASE="http://127.0.0.1:$GITHUB_STUB_PORT"
 ADMIN_PASSWORD=e2e
 STATIC_DIR="$ROOT/web/.output/public"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -75,22 +76,39 @@ DB_CREATED=1
 step "build curator-server"
 cargo build -p curator-server --quiet
 
-step "start github stub on $GITHUB_STUB_BASE"
+step "start github stub on $GITHUB_STUB_WEB_BASE and $GITHUB_STUB_API_BASE"
+STUB_READY="$WORK/github-stub.ready"
 GITHUB_STUB_PORT="$GITHUB_STUB_PORT" \
+GITHUB_STUB_READY_FILE="$STUB_READY" \
     node "$ROOT/web/e2e/github-stub.mjs" >"$WORK/github-stub.log" 2>&1 &
 STUB_PID=$!
 
 for _ in $(seq 1 50); do
-    if curl -fsS "$GITHUB_STUB_BASE/healthz" >/dev/null 2>&1; then
-        break
-    fi
     if ! kill -0 "$STUB_PID" 2>/dev/null; then
+        wait "$STUB_PID" 2>/dev/null || true
         echo "github stub exited early" >&2
         exit 1
     fi
+    if [[ -s "$STUB_READY" ]]; then
+        break
+    fi
     sleep 0.1
 done
-curl -fsS "$GITHUB_STUB_BASE/healthz" >/dev/null
+if ! kill -0 "$STUB_PID" 2>/dev/null; then
+    wait "$STUB_PID" 2>/dev/null || true
+    echo "github stub exited early" >&2
+    exit 1
+fi
+if [[ ! -s "$STUB_READY" ]]; then
+    echo "github stub did not become ready in time" >&2
+    exit 1
+fi
+curl -fsS -D "$WORK/stub-web.headers" "$GITHUB_STUB_WEB_BASE/healthz" >/dev/null
+curl -fsS -D "$WORK/stub-api.headers" "$GITHUB_STUB_API_BASE/healthz" >/dev/null
+if ! grep -qi "^x-stub-pid: $STUB_PID" "$WORK/stub-web.headers" || ! grep -qi "^x-stub-pid: $STUB_PID" "$WORK/stub-api.headers"; then
+    echo "github stub healthz did not come from child pid $STUB_PID" >&2
+    exit 1
+fi
 
 step "start curator-server on $BASE with the web UI"
 mkdir -p "$WORK/data"
@@ -103,8 +121,8 @@ CURATOR_STATIC_DIR="$STATIC_DIR" \
 CURATOR_GITHUB_CLIENT_ID="stub-client-id" \
 CURATOR_GITHUB_CLIENT_SECRET="stub-client-secret" \
 CURATOR_GITHUB_ORG="stub-org" \
-CURATOR_GITHUB_WEB_URL="$GITHUB_STUB_BASE" \
-CURATOR_GITHUB_API_URL="$GITHUB_STUB_BASE" \
+CURATOR_GITHUB_WEB_URL="$GITHUB_STUB_WEB_BASE" \
+CURATOR_GITHUB_API_URL="$GITHUB_STUB_API_BASE" \
     "$BIN" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 
@@ -121,7 +139,7 @@ done
 curl -fsS "$BASE/readyz" >/dev/null
 
 step "playwright smoke test"
-(cd "$ROOT/web" && CURATOR_E2E_BASE="$BASE" npx playwright test)
+(cd "$ROOT/web" && CURATOR_E2E_BASE="$BASE" CURATOR_E2E_GITHUB_WEB="$GITHUB_STUB_WEB_BASE" npx playwright test)
 
 echo
 echo "WEB E2E OK"

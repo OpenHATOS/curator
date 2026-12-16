@@ -90,18 +90,64 @@ test('admin smoke: dashboard, precedence, setup, logout', async ({ page, baseURL
   expect(thirdParty).toEqual([])
 })
 
-test('github sign-in', async ({ page }) => {
+test('github sign-in', async ({ page, baseURL }) => {
+  const curatorOrigin = new URL(baseURL ?? 'http://127.0.0.1:18090').origin
+  const githubWebOrigin = new URL(
+    process.env.CURATOR_E2E_GITHUB_WEB ?? 'http://localhost:18091',
+  ).origin
+  expect(new URL(curatorOrigin).hostname).not.toBe(new URL(githubWebOrigin).hostname)
+
   await page.goto('/login')
+
+  const authorizePromise = page.waitForRequest((request) =>
+    request.url().startsWith(`${githubWebOrigin}/login/oauth/authorize`),
+  )
+  const callbackPromise = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.origin === curatorOrigin && url.pathname === '/api/v1/auth/github/callback'
+  })
+  const rootNavPromise = page.waitForRequest(
+    (request) =>
+      request.isNavigationRequest() &&
+      new URL(request.url()).origin === curatorOrigin &&
+      new URL(request.url()).pathname === '/',
+  )
+  const firstMePromise = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.origin === curatorOrigin && url.pathname === '/api/v1/auth/me'
+  })
+
   await page.getByRole('link', { name: 'Sign in with GitHub' }).click()
 
+  const authorizeRequest = await authorizePromise
+  expect(new URL(authorizeRequest.url()).origin).toBe(githubWebOrigin)
+
+  const callbackResponse = await callbackPromise
+  expect(callbackResponse.status()).toBe(200)
+  expect(callbackResponse.headers()['content-type']).toContain('text/html')
+  expect(callbackResponse.headers()['content-security-policy']).toBe("default-src 'none'")
+  expect(callbackResponse.headers()['location']).toBeUndefined()
+  expect(callbackResponse.request().redirectedTo()).toBeNull()
+
+  const rootNavRequest = await rootNavPromise
+  expect(rootNavRequest.redirectedFrom()).toBeNull()
+
+  // The very first dashboard load after the callback must be authenticated.
+  const firstMeResponse = await firstMePromise
+  expect(firstMeResponse.status()).toBe(200)
+  await expect(page).toHaveURL('/')
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await expect(page.getByText('Signed in as stub-owner', { exact: true })).toBeVisible()
   await expect(page.getByText('Role: owner', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('Repositories', { exact: true }).locator('xpath=following-sibling::p[1]'),
+  ).toHaveText('3')
 
-  // Reload to prove the session cookie survived the cross-site callback.
+  // Reload to prove the session cookie persists across reloads.
   await page.reload()
   await expect(page).toHaveURL('/')
   await expect(page.getByText('Signed in as stub-owner', { exact: true })).toBeVisible()
+  await expect(page.getByText('Role: owner', { exact: true })).toBeVisible()
   await expect(
     page.getByText('Repositories', { exact: true }).locator('xpath=following-sibling::p[1]'),
   ).toHaveText('3')
