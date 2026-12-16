@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { registerEndpoint, mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
-import { readBody } from 'h3'
+import { readBody, setResponseStatus } from 'h3'
 import RepoDetailPage from '~/pages/repos/[name]/index.vue'
 import type { Repo } from '~/types'
 
@@ -107,6 +107,64 @@ describe('repo detail page', () => {
     await vi.waitFor(() =>
       expect(patched).toEqual({ virtual: { default_publish_target: null } }),
     )
+  })
+
+  it('delete_repo_requires_typed_name', async () => {
+    const deletes: string[] = []
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/admin/repos/crates-io', () => ({
+      name: 'crates-io',
+      kind: 'remote',
+      members: [],
+      created_at: '2026-01-01T00:00:00Z',
+      remote: {
+        upstream_index_url: 'https://index.crates.io/',
+        metadata_ttl_secs: 600,
+        negative_ttl_secs: 300,
+        mirror_upstream_yanks: true,
+      },
+    }))
+    registerEndpoint('/api/v1/admin/stats', () => stats)
+    registerEndpoint('/api/v1/admin/repos/crates-io', {
+      method: 'DELETE',
+      handler: (event) => {
+        deletes.push('DELETE')
+        setResponseStatus(event, 204)
+        return null
+      },
+    })
+
+    const wrapper = await mountSuspended(RepoDetailPage, { route: '/repos/crates-io' })
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Healthy'))
+
+    const dialogButton = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+        (item) => item.textContent?.trim() === label,
+      )
+    const openDelete = async () => {
+      wrapper.findAll('button').find((item) => item.text() === 'Delete repository')!.trigger('click')
+      await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+    }
+
+    await openDelete()
+    dialogButton('Cancel')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(deletes).toEqual([])
+
+    await openDelete()
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!
+    input.value = 'crates'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect(dialogButton('Delete repository')!.disabled).toBe(true))
+    expect(deletes).toEqual([])
+
+    input.value = 'crates-io'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect(dialogButton('Delete repository')!.disabled).toBe(false))
+    dialogButton('Delete repository')!.click()
+
+    await vi.waitFor(() => expect(deletes).toEqual(['DELETE']))
+    await vi.waitFor(() => expect(navigateTo).toHaveBeenCalledWith('/repos'))
   })
 
   it('reloads_when_route_param_changes', async () => {

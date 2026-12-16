@@ -208,23 +208,14 @@ async function remove() {
       </div>
     </section>
 
-    <UModal v-model:open="confirmingDelete" title="Delete repository?">
-      <template #body>
-        <p class="text-sm">
-          Delete <strong>{{ repo.name }}</strong>? This cannot be undone.
-        </p>
-      </template>
-      <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton label="Cancel" variant="ghost" color="neutral" @click="confirmingDelete = false" />
-          <UButton
-            label="Delete"
-            color="error"
-            :loading="deleting"
-            @click="remove"
-          />
-        </div>
-      </template>
-    </UModal>
+    <ConfirmTyped
+      v-model:open="confirmingDelete"
+      title="Delete repository?"
+      :message="`Delete ${repo.name}? This cannot be undone.`"
+      :expected="repo.name"
+      confirm-label="Delete repository"
+      :loading="deleting"
+      @confirm="remove"
+    />
   </div>
 </template>
