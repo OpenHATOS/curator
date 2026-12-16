@@ -343,6 +343,37 @@ async fn repo_delete_refuses_without_yes(pool: PgPool) {
     assert!(repos.stdout.contains("private"), "{}", repos.stdout);
 }
 
+/// The remote repo's `mirror_upstream_yanks`, read through the JSON output.
+async fn mirror_yanks_of(harness: &Harness, name: &str) -> bool {
+    let out = harness.run(&["--json", "repo", "show", name]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let repo: Repo = serde_json::from_str(&out.stdout).expect("repo JSON");
+    repo.remote.expect("remote settings").mirror_upstream_yanks
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn repo_mirror_yanks_round_trips(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let created = harness
+        .run(&["repo", "create", "mirror", "--kind", "remote"])
+        .await;
+    assert_eq!(created.code, 0, "{}", created.stderr);
+    assert!(mirror_yanks_of(&harness, "mirror").await, "default is true");
+
+    let off = harness
+        .run(&["repo", "update", "mirror", "--mirror-yanks", "false"])
+        .await;
+    assert_eq!(off.code, 0, "{}", off.stderr);
+    assert!(!mirror_yanks_of(&harness, "mirror").await);
+
+    let on = harness
+        .run(&["repo", "update", "mirror", "--mirror-yanks", "true"])
+        .await;
+    assert_eq!(on.code, 0, "{}", on.stderr);
+    assert!(mirror_yanks_of(&harness, "mirror").await);
+}
+
 #[sqlx::test(migrations = "../server/migrations")]
 async fn repo_create_virtual_applies_members_then_target(pool: PgPool) {
     let harness = Harness::new(pool).await;

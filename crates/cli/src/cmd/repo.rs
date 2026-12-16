@@ -73,9 +73,9 @@ pub struct Options {
     /// Seconds a not-found answer is remembered (remote repos).
     #[arg(long, value_name = "SECS")]
     negative_ttl: Option<u64>,
-    /// Do not mirror yanks made upstream (remote repos).
-    #[arg(long)]
-    no_mirror_yanks: bool,
+    /// Mirror yanks made upstream, `true` or `false` (remote repos).
+    #[arg(long, value_name = "BOOL", value_parser = clap::value_parser!(bool))]
+    mirror_yanks: Option<bool>,
     /// Ordered member names, highest precedence first (virtual repos).
     #[arg(long, value_name = "A,B", value_delimiter = ',')]
     members: Option<Vec<String>>,
@@ -89,7 +89,7 @@ impl Options {
         self.upstream.is_some()
             || self.metadata_ttl.is_some()
             || self.negative_ttl.is_some()
-            || self.no_mirror_yanks
+            || self.mirror_yanks.is_some()
     }
 
     /// The remote settings with these options applied over `base`, or over the
@@ -109,8 +109,10 @@ impl Options {
                 .negative_ttl
                 .or_else(|| base.map(|b| b.negative_ttl_secs))
                 .unwrap_or(DEFAULT_NEGATIVE_TTL_SECS),
-            mirror_upstream_yanks: !self.no_mirror_yanks
-                && base.is_none_or(|b| b.mirror_upstream_yanks),
+            mirror_upstream_yanks: self
+                .mirror_yanks
+                .or_else(|| base.map(|b| b.mirror_upstream_yanks))
+                .unwrap_or(true),
         }
     }
 }
@@ -211,7 +213,7 @@ fn check_options(kind: RepoKind, options: &Options) -> Result<()> {
             Some("local repos take no remote, member or publish-target options")
         }
         RepoKind::Virtual if options.remote_given() => Some(
-            "--upstream, --metadata-ttl, --negative-ttl and --no-mirror-yanks apply to remote repos only",
+            "--upstream, --metadata-ttl, --negative-ttl and --mirror-yanks apply to remote repos only",
         ),
         _ => None,
     };
