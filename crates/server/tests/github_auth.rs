@@ -71,7 +71,7 @@ async fn seed_crate(app: &TestApp) {
 
 #[sqlx::test]
 async fn member_session_reads_admin_get_routes(pool: PgPool) {
-    let app = spawn(pool.clone()).await;
+    let app = spawn_with_github(pool.clone(), "acme").await;
     seed_crate(&app).await;
     let (_, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
 
@@ -90,7 +90,7 @@ async fn member_session_reads_admin_get_routes(pool: PgPool) {
 
 #[sqlx::test]
 async fn member_session_forbidden_on_writes_audit_settings(pool: PgPool) {
-    let app = spawn(pool.clone()).await;
+    let app = spawn_with_github(pool.clone(), "acme").await;
     let (_, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
 
     let (status, _) = send_as(
@@ -135,7 +135,7 @@ async fn member_session_forbidden_on_writes_audit_settings(pool: PgPool) {
 
 #[sqlx::test]
 async fn owner_session_has_admin(pool: PgPool) {
-    let app = spawn(pool.clone()).await;
+    let app = spawn_with_github(pool.clone(), "acme").await;
     let (_, cookie) = insert_github_user(&pool, "octo", Role::Owner).await;
 
     let (status, _) = get_as(&app, &cookie, "/api/v1/admin/audit").await;
@@ -161,7 +161,7 @@ async fn owner_session_has_admin(pool: PgPool) {
 
 #[sqlx::test]
 async fn me_reports_role_and_kind(pool: PgPool) {
-    let app = spawn(pool.clone()).await;
+    let app = spawn_with_github(pool.clone(), "acme").await;
     let client = reqwest::Client::new();
 
     let (_, owner) = insert_github_user(&pool, "octo", Role::Owner).await;
@@ -303,7 +303,7 @@ async fn migration_keeps_password_admin_tokens(pool: PgPool) {
 
 #[sqlx::test]
 async fn lose_access_drops_role_sessions_and_audits(pool: PgPool) {
-    let app = spawn(pool.clone()).await;
+    let app = spawn_with_github(pool.clone(), "acme").await;
     let (user_id, cookie) = insert_github_user(&pool, "mona", Role::Member).await;
     let (_, other) = insert_github_user(&pool, "other", Role::Member).await;
 

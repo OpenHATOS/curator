@@ -143,11 +143,11 @@ fn default_upstream_timeout_secs() -> u64 {
     DEFAULT_UPSTREAM_TIMEOUT_SECS
 }
 
-pub(crate) fn default_role_check_interval_secs() -> u64 {
+fn default_role_check_interval_secs() -> u64 {
     DEFAULT_ROLE_CHECK_INTERVAL_SECS
 }
 
-pub(crate) fn default_outage_grace_secs() -> u64 {
+fn default_outage_grace_secs() -> u64 {
     DEFAULT_OUTAGE_GRACE_SECS
 }
 

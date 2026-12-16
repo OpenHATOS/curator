@@ -49,6 +49,19 @@ pub struct TestApp {
     pub github: Option<MockServer>,
 }
 
+impl Drop for TestApp {
+    /// Forgets the mock GitHub account, so a later server on a reused port
+    /// starts clean.
+    fn drop(&mut self) {
+        if let Some(github) = &self.github {
+            MOCK_ACCOUNTS
+                .lock()
+                .expect("mock accounts")
+                .remove(&github.uri());
+        }
+    }
+}
+
 pub async fn spawn(pool: PgPool) -> TestApp {
     spawn_with(pool, |_| {}).await
 }

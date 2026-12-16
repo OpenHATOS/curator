@@ -17,7 +17,6 @@ use super::{
     users::{self, SealedPair, UserRow},
 };
 use crate::{
-    config::{default_outage_grace_secs, default_role_check_interval_secs},
     error::AppError,
     github::{Answer, Client, OrgRole, TokenPair, crypto::Sealer},
     state::AppState,
@@ -77,11 +76,17 @@ impl EffectiveRole {
 ///
 /// Returns `Internal` when the user row cannot be read.
 pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, AppError> {
-    let (interval, grace) = windows(state);
+    // Without GitHub configured no check can run, so GitHub users have no
+    // access (ruling R11).
+    let (Some(_), Some(cfg)) = (state.github.as_ref(), state.config.github.as_ref()) else {
+        return Ok(EffectiveRole::None);
+    };
+    let interval = secs(cfg.role_check_interval_secs);
+    let grace = secs(cfg.outage_grace_secs);
     let mut row = load(state, user_id).await?;
+    let mut unconfirmed = false;
     let now = Utc::now();
     if let Some(stored) = row.as_ref()
-        && state.github.is_some()
         && stored.role != "none"
         && stored.role_checked_at <= now - interval
     {
@@ -90,11 +95,15 @@ pub async fn effective(state: &AppState, user_id: i64) -> Result<EffectiveRole, 
         if very_stale || elevated_lapsed {
             wait_for_check(state, user_id).await;
             row = load(state, user_id).await?;
+            // Still a day old after the wait: the role cannot be confirmed.
+            unconfirmed = row
+                .as_ref()
+                .is_some_and(|r| r.role_checked_at <= Utc::now() - VERY_STALE);
         } else {
             spawn_check(state, user_id);
         }
     }
-    Ok(classify(row.as_ref(), Utc::now(), grace))
+    Ok(classify(row.as_ref(), Utc::now(), grace, unconfirmed))
 }
 
 /// The principal of a GitHub session: its scopes are the user's current ones.
@@ -170,12 +179,18 @@ async fn load(state: &AppState, user_id: i64) -> Result<Option<UserRow>, AppErro
         .map_err(AppError::Internal)
 }
 
-/// The role as stored, with the outage rule applied: an owner whose last
-/// successful check is older than `grace` is read-only.
-fn classify(row: Option<&UserRow>, now: DateTime<Utc>, grace: TimeDelta) -> EffectiveRole {
+/// The role as stored, with the outage rule applied. An owner is read-only
+/// once elevated access has lapsed: no successful check within `grace`, or a
+/// role that a wait could not confirm (`unconfirmed`).
+fn classify(
+    row: Option<&UserRow>,
+    now: DateTime<Utc>,
+    grace: TimeDelta,
+    unconfirmed: bool,
+) -> EffectiveRole {
     match row {
         Some(row) if row.role == "owner" => {
-            if row.last_ok_check_at <= now - grace {
+            if unconfirmed || row.last_ok_check_at <= now - grace {
                 EffectiveRole::ReadOnlyDuringOutage
             } else {
                 EffectiveRole::Owner
@@ -184,19 +199,6 @@ fn classify(row: Option<&UserRow>, now: DateTime<Utc>, grace: TimeDelta) -> Effe
         Some(row) if row.role == "member" => EffectiveRole::Member,
         _ => EffectiveRole::None,
     }
-}
-
-/// The check interval and the outage grace, from the GitHub config or, when
-/// GitHub is not configured, from the defaults.
-fn windows(state: &AppState) -> (TimeDelta, TimeDelta) {
-    let (interval, grace) = match state.config.github.as_ref() {
-        Some(cfg) => (cfg.role_check_interval_secs, cfg.outage_grace_secs),
-        None => (
-            default_role_check_interval_secs(),
-            default_outage_grace_secs(),
-        ),
-    };
-    (secs(interval), secs(grace))
 }
 
 fn secs(value: u64) -> TimeDelta {
@@ -250,8 +252,21 @@ fn reauth() -> Verdict {
     }
 }
 
-/// One check of a user, inside its own transaction. The row lock and the
-/// final write share that transaction.
+/// The result of a transaction that may rotate the token pair.
+enum Rotation {
+    /// Nothing to do: the role is fresh, or the user is gone.
+    Skip,
+    /// The check ended here, and its verdict is already written.
+    Ended,
+    /// An access token to check with. `refreshed` is true when this check
+    /// rotated the pair.
+    Token { access: String, refreshed: bool },
+}
+
+/// One check of a user. Each GitHub token pair is committed as soon as GitHub
+/// returns it, so a later failure cannot lose the rotated refresh token. The
+/// verdict is written afterwards in its own transaction. Single-flight keeps
+/// two rounds for one user from running at once.
 async fn round(state: &AppState, user_id: i64) -> Result<()> {
     let (Some(github), Some(sealer), Some(cfg)) = (
         state.github.as_ref(),
@@ -261,72 +276,107 @@ async fn round(state: &AppState, user_id: i64) -> Result<()> {
         return Ok(());
     };
     let interval = secs(cfg.role_check_interval_secs);
-    let mut tx = state.pool.begin().await?;
-    let Some(row) = users::get_locked(&mut tx, user_id).await? else {
-        return Ok(());
-    };
-    let now = Utc::now();
-    // Another round may have checked this user while this one waited.
-    if row.role == "none" || row.role_checked_at > now - interval {
-        return Ok(());
-    }
+    let (mut access, refreshed) =
+        match rotate(state, github, sealer, user_id, interval, false).await? {
+            Rotation::Token { access, refreshed } => (access, refreshed),
+            Rotation::Skip | Rotation::Ended => return Ok(()),
+        };
 
-    match judge(github, sealer, &row, now, &mut tx).await? {
-        Verdict::Role(role) => users::set_role(&mut tx, user_id, role).await?,
-        Verdict::Lost { action, reason } => {
-            users::lose_access_in(&mut tx, user_id, action, &reason).await?;
+    let mut answer = github.membership(&access).await;
+    if matches!(answer, Answer::Unauthorized(_)) && !refreshed {
+        match rotate(state, github, sealer, user_id, interval, true).await? {
+            Rotation::Token { access: fresh, .. } => {
+                access = fresh;
+                answer = github.membership(&access).await;
+            }
+            Rotation::Skip | Rotation::Ended => return Ok(()),
         }
-        Verdict::Unreachable(reason) => {
-            tracing::warn!(user_id, %reason, "GitHub role check failed; retrying in 60 s");
-            users::set_checked_at(&mut tx, user_id, now - interval + RETRY_BACKOFF).await?;
-        }
+    }
+    let verdict = match answer {
+        Answer::Ok(OrgRole::Owner) => Verdict::Role(Role::Owner),
+        Answer::Ok(OrgRole::Member) => Verdict::Role(Role::Member),
+        Answer::Lost(reason) | Answer::Unauthorized(reason) => lost(reason),
+        Answer::Unreachable(reason) => Verdict::Unreachable(reason),
+    };
+
+    // Transaction B: the verdict.
+    let mut tx = state.pool.begin().await?;
+    if users::get_locked(&mut tx, user_id).await?.is_some() {
+        write_verdict(&mut tx, user_id, verdict, Utc::now(), interval).await?;
     }
     tx.commit().await?;
     Ok(())
 }
 
-/// Calls GitHub for the user's membership. Refreshes the token pair first when
-/// it is near expiry, and once more if GitHub rejects the access token.
-async fn judge(
+/// Transaction A: under the row lock, refreshes the token pair when it is due
+/// (always, when `force` is set), and commits before returning. A refusal or
+/// an unreadable token ends the check here, and its verdict is written in the
+/// same transaction.
+async fn rotate(
+    state: &AppState,
     github: &Client,
     sealer: &Sealer,
-    row: &UserRow,
-    now: DateTime<Utc>,
-    conn: &mut PgConnection,
-) -> Result<Verdict> {
-    let refreshed = row.access_expires_at <= now + REFRESH_MARGIN;
-    let mut access = if refreshed {
-        match refresh(github, sealer, row, conn).await? {
-            Ok(token) => token,
-            Err(verdict) => return Ok(verdict),
-        }
+    user_id: i64,
+    interval: TimeDelta,
+    force: bool,
+) -> Result<Rotation> {
+    let mut tx = state.pool.begin().await?;
+    let Some(row) = users::get_locked(&mut tx, user_id).await? else {
+        return Ok(Rotation::Skip);
+    };
+    let now = Utc::now();
+    // Another round may have checked this user while this one waited.
+    if row.role == "none" || (!force && row.role_checked_at > now - interval) {
+        return Ok(Rotation::Skip);
+    }
+    let due = force || row.access_expires_at <= now + REFRESH_MARGIN;
+    let outcome = if due {
+        refresh(github, sealer, &row, &mut tx).await?
     } else {
-        match sealer.open(&row.access_token_enc) {
-            Ok(token) => token,
-            Err(_) => return Ok(reauth()),
+        sealer.open(&row.access_token_enc).map_err(|_| reauth())
+    };
+    let access = match outcome {
+        Ok(token) => token,
+        Err(verdict) => {
+            write_verdict(&mut tx, user_id, verdict, now, interval).await?;
+            tx.commit().await?;
+            return Ok(Rotation::Ended);
         }
     };
-
-    let mut answer = github.membership(&access).await;
-    if matches!(answer, Answer::Unauthorized(_)) && !refreshed {
-        access = match refresh(github, sealer, row, conn).await? {
-            Ok(token) => token,
-            Err(verdict) => return Ok(verdict),
-        };
-        answer = github.membership(&access).await;
-    }
-    Ok(match answer {
-        Answer::Ok(OrgRole::Owner) => Verdict::Role(Role::Owner),
-        Answer::Ok(OrgRole::Member) => Verdict::Role(Role::Member),
-        Answer::Lost(reason) | Answer::Unauthorized(reason) => lost(reason),
-        Answer::Unreachable(reason) => Verdict::Unreachable(reason),
+    tx.commit().await?;
+    Ok(Rotation::Token {
+        access,
+        refreshed: due,
     })
 }
 
-/// Exchanges the stored refresh token for a new pair. The new pair is stored in
-/// `conn`, so it commits with the check even if the membership call that
-/// follows fails. Refresh tokens are single-use, so the old pair must not
-/// survive. Returns the new access token.
+/// Writes a check's verdict. An unreachable GitHub only moves the next check
+/// to 60 s after the failure, or to the interval if that is sooner.
+async fn write_verdict(
+    conn: &mut PgConnection,
+    user_id: i64,
+    verdict: Verdict,
+    now: DateTime<Utc>,
+    interval: TimeDelta,
+) -> Result<()> {
+    match verdict {
+        Verdict::Role(role) => users::set_role(conn, user_id, role).await?,
+        Verdict::Lost { action, reason } => {
+            users::lose_access_in(conn, user_id, action, &reason).await?;
+        }
+        Verdict::Unreachable(reason) => {
+            tracing::warn!(user_id, %reason, "GitHub role check failed; will retry");
+            let backoff = RETRY_BACKOFF.min(interval);
+            users::set_checked_at(conn, user_id, now - interval + backoff).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Exchanges the stored refresh token for a new pair and writes the pair to
+/// `conn`. The caller commits that transaction before the next GitHub call.
+/// Refresh tokens are single-use, so a pair that is not committed is lost.
+/// Returns the new access token, or the verdict if the refresh failed.
 async fn refresh(
     github: &Client,
     sealer: &Sealer,
