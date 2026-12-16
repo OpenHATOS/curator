@@ -77,6 +77,28 @@ async fn serves_static_and_spa_fallback(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn missing_asset_is_404_not_index_html(pool: PgPool) {
+    let dist = tempfile::tempdir().expect("temp dist dir");
+    std::fs::write(dist.path().join("index.html"), "HELLO").expect("write index");
+    std::fs::create_dir(dist.path().join("_nuxt")).expect("mkdir _nuxt");
+    let static_dir = dist.path().to_path_buf();
+    let app = common::spawn_with(pool, |cfg| cfg.static_dir = Some(static_dir)).await;
+    let c = reqwest::Client::new();
+
+    let missing = c
+        .get(format!("{}/_nuxt/gone.js", app.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    let body = missing.text().await.unwrap();
+    assert!(
+        !body.contains("HELLO"),
+        "a missing asset must not serve index.html"
+    );
+}
+
+#[sqlx::test]
 async fn no_static_dir_message(pool: PgPool) {
     let app = common::spawn(pool).await;
     let root = reqwest::Client::new()

@@ -2,8 +2,9 @@
 //!
 //! This router is the fallback of the whole application. Requests under the
 //! API, cargo, and health prefixes never reach the SPA: an unknown path there
-//! gets the usual JSON 404. Any other unknown path gets `index.html`, so
-//! client-side routes survive a page reload.
+//! gets the usual JSON 404. Under `/_nuxt/` an unknown file is also a JSON 404.
+//! Any other unknown path gets `index.html`, so client-side routes survive a
+//! page reload.
 
 use std::path::Path;
 
@@ -72,6 +73,11 @@ async fn serve(State(assets): State<Option<Assets>>, request: Request) -> Respon
     };
     let mut from_index = false;
     if response.status() == StatusCode::NOT_FOUND {
+        // A hashed asset that is not on disk is a stale reference. Answer 404 rather
+        // than send index.html where a script or stylesheet was expected.
+        if path.starts_with(ASSET_PREFIX) {
+            return not_found();
+        }
         response = match assets.index.clone().oneshot(head()).await {
             Ok(response) => response.map(Body::new),
             Err(never) => match never {},
