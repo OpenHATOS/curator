@@ -1496,6 +1496,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Token has no active access */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     methods: {
