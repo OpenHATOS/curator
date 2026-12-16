@@ -3,6 +3,7 @@ import type { Repo } from '~/types'
 
 const api = useApi()
 const toastError = useToastError()
+const { isOwner, load: loadMe } = useMe()
 
 const repos = ref<Repo[]>([])
 const loading = ref(true)
@@ -12,7 +13,11 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
-    repos.value = await api.get<Repo[]>('/api/v1/admin/repos')
+    const [, fetchedRepos] = await Promise.all([
+      loadMe(),
+      api.get<Repo[]>('/api/v1/admin/repos'),
+    ])
+    repos.value = fetchedRepos
   } catch (err) {
     failed.value = true
     toastError(err)
@@ -36,7 +41,7 @@ function summary(repo: Repo): string {
   <div class="flex flex-col gap-6">
     <div class="flex flex-wrap items-center justify-between gap-4">
       <h1 class="text-2xl font-semibold">Repositories</h1>
-      <UButton to="/repos/new" label="New repository" icon="i-lucide-plus" />
+      <UButton v-if="isOwner" to="/repos/new" label="New repository" icon="i-lucide-plus" />
     </div>
 
     <p v-if="loading && repos.length === 0" class="text-muted">Loading…</p>

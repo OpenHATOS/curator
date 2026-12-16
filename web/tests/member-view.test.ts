@@ -1,14 +1,23 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { registerEndpoint, mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { setResponseStatus } from 'h3'
 import type { VueWrapper } from '@vue/test-utils'
 import DefaultLayout from '~/layouts/default.vue'
+import DashboardPage from '~/pages/index.vue'
+import SetupPage from '~/pages/setup.vue'
+import ReposPage from '~/pages/repos/index.vue'
+import RepoNewPage from '~/pages/repos/new.vue'
 import RepoDetailPage from '~/pages/repos/[name]/index.vue'
 import CratePage from '~/pages/crates/[repo]/[name].vue'
 import TokensPage from '~/pages/tokens.vue'
 import type { CrateDetail, Me, Repo } from '~/types'
 
-const { navigateTo } = vi.hoisted(() => ({ navigateTo: vi.fn() }))
+const { navigateTo, toastError } = vi.hoisted(() => ({
+  navigateTo: vi.fn(),
+  toastError: vi.fn(),
+}))
 mockNuxtImport('navigateTo', () => navigateTo)
+mockNuxtImport('useToastError', () => () => toastError)
 
 const member: Me = { username: 'octocat', kind: 'github', role: 'member' }
 const created = '2026-01-01T00:00:00Z'
@@ -49,6 +58,8 @@ const mounted: { unmount: () => void }[] = []
 
 beforeEach(() => {
   navigateTo.mockClear()
+  toastError.mockClear()
+  useState<Me | null>('me', () => null).value = null
   registerEndpoint('/api/v1/auth/me', () => member)
 })
 
@@ -180,5 +191,82 @@ describe('member view', () => {
       const options = [...dialog.querySelectorAll<HTMLOptionElement>('select[name="scopes"] option')]
       expect(options.map((option) => option.value)).toEqual(['read'])
     })
+  })
+
+  it('member_dashboard_shows_stats_without_audit', async () => {
+    const auditSpy = vi.fn()
+    registerEndpoint('/api/v1/admin/stats', () => ({
+      repos: 3,
+      crates: 12,
+      versions: 40,
+      cached_blobs: 7,
+      blob_bytes: 1536,
+      upstreams: [
+        {
+          repo: 'crates-io',
+          ok: true,
+          last_checked_at: '2026-12-15T11:00:00Z',
+        },
+      ],
+    }))
+    registerEndpoint('/api/v1/admin/audit', (event) => {
+      auditSpy()
+      setResponseStatus(event, 403)
+      return { errors: [{ detail: 'Forbidden' }] }
+    })
+
+    const wrapper = await mountSuspended(DashboardPage, { route: '/' })
+    mounted.push(wrapper)
+
+    await waitForSignedIn()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1.5 KiB'))
+
+    expect(wrapper.text()).toContain('crates-io')
+    expect(wrapper.text()).not.toContain('Recent activity')
+    expect(auditSpy).not.toHaveBeenCalled()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('member_setup_page_works', async () => {
+    const settingsSpy = vi.fn()
+    registerEndpoint('/api/v1/admin/repos', () => [localRepo, virtualRepo])
+    registerEndpoint('/api/v1/admin/settings', (event) => {
+      settingsSpy()
+      setResponseStatus(event, 403)
+      return { errors: [{ detail: 'Forbidden' }] }
+    })
+
+    const wrapper = await mountSuspended(SetupPage, { route: '/setup' })
+    mounted.push(wrapper)
+
+    await waitForSignedIn()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('[registries.curator]'))
+
+    expect(wrapper.text()).toContain(`index = "sparse+${window.location.origin}/r/rust/index/"`)
+    expect(wrapper.text()).toContain('cargo login --registry curator <token>')
+    expect(settingsSpy).not.toHaveBeenCalled()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('member_sees_no_new_repository_button', async () => {
+    registerEndpoint('/api/v1/admin/repos', () => [localRepo, virtualRepo])
+
+    const wrapper = await mountSuspended(ReposPage, { route: '/repos' })
+    mounted.push(wrapper)
+
+    await waitForSignedIn()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('private'))
+
+    expect(wrapper.text()).toContain('rust')
+    expect(wrapper.text()).not.toContain('New repository')
+    expect(wrapper.find('a[href="/repos/new"]').exists()).toBe(false)
+  })
+
+  it('member_cannot_open_new_repo_page', async () => {
+    const wrapper = await mountSuspended(RepoNewPage, { route: '/repos/new' })
+    mounted.push(wrapper)
+
+    await waitForSignedIn()
+    await vi.waitFor(() => expect(navigateTo).toHaveBeenCalledWith('/repos'))
   })
 })

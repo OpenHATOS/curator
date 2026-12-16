@@ -4,6 +4,7 @@ import type { Repo, Settings } from '~/types'
 const api = useApi()
 const toastError = useToastError()
 const toast = useToast()
+const { isOwner, load: loadMe } = useMe()
 
 const DEFAULT_REPO = 'rust'
 const REGISTRY_NAME = /^[A-Za-z0-9_-]+$/
@@ -19,16 +20,17 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
+    await loadMe()
     const [repos, settings] = await Promise.all([
       api.get<Repo[]>('/api/v1/admin/repos'),
-      api.get<Settings>('/api/v1/admin/settings'),
+      isOwner.value ? api.get<Settings>('/api/v1/admin/settings') : Promise.resolve(null),
     ])
     virtualRepos.value = repos.filter((repo) => repo.kind === 'virtual').map((repo) => repo.name)
     // Keep the default when it exists, otherwise use the first virtual repo.
     if (!virtualRepos.value.includes(virtualRepo.value) && virtualRepos.value.length > 0) {
       virtualRepo.value = virtualRepos.value[0]!
     }
-    publicUrl.value = settings.public_url || null
+    publicUrl.value = settings?.public_url || null
   } catch (err) {
     failed.value = true
     toastError(err)

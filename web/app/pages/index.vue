@@ -3,6 +3,7 @@ import type { AuditEntry, PageAuditEntry, Stats } from '~/types'
 
 const api = useApi()
 const toastError = useToastError()
+const { isOwner, load: loadMe } = useMe()
 
 const stats = ref<Stats | null>(null)
 const audit = ref<AuditEntry[]>([])
@@ -13,12 +14,15 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
+    await loadMe()
     const [nextStats, page] = await Promise.all([
       api.get<Stats>('/api/v1/admin/stats'),
-      api.get<PageAuditEntry>('/api/v1/admin/audit?per_page=10'),
+      isOwner.value
+        ? api.get<PageAuditEntry>('/api/v1/admin/audit?per_page=10')
+        : Promise.resolve(null),
     ])
     stats.value = nextStats
-    audit.value = page.items
+    audit.value = page?.items ?? []
   } catch (err) {
     failed.value = true
     toastError(err)
@@ -91,7 +95,7 @@ const counts = computed(() => {
         <p v-else class="text-sm text-muted">No remote repositories.</p>
       </UCard>
 
-      <UCard>
+      <UCard v-if="isOwner">
         <template #header>
           <h2 class="font-semibold">Recent activity</h2>
         </template>
