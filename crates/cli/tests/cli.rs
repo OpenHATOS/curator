@@ -363,6 +363,30 @@ async fn login_writes_config(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../server/migrations")]
+async fn login_with_url_flag_ignores_a_broken_config(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    let base = harness.app.base.clone();
+    std::fs::create_dir_all(harness.config_file().parent().expect("config dir"))
+        .expect("create config dir");
+    std::fs::write(harness.config_file(), "this is = = toml").expect("broken config");
+
+    let out = harness
+        .exec(
+            &base,
+            None,
+            &["--url", &base, "login"],
+            &[("CURATOR_PASSWORD", "test-pass")],
+        )
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("logged in to"), "{}", out.stdout);
+    // The login overwrote the broken file, so the stored token works now.
+    let status = harness.exec(&base, None, &["status"], &[]).await;
+    assert_eq!(status.code, 0, "{}", status.stderr);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
 async fn login_wrong_password(pool: PgPool) {
     let harness = Harness::new(pool).await;
     let base = harness.app.base.clone();

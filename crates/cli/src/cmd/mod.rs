@@ -43,7 +43,11 @@ pub enum Command {
 }
 
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
-    let ctx = Ctx::from_flags(cli.url.as_deref(), cli.token.as_deref(), cli.json)?;
+    // Login needs no token, and overwrites the config file, so it must not read that file's token.
+    let ctx = match &cli.command {
+        Command::Login(_) => Ctx::for_login(cli.url.as_deref(), cli.json)?,
+        _ => Ctx::from_flags(cli.url.as_deref(), cli.token.as_deref(), cli.json)?,
+    };
     match cli.command {
         Command::Login(args) => login::run(&ctx, &args).await,
         Command::Status => stats::status(&ctx).await,

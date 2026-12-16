@@ -51,6 +51,22 @@ pub fn load(
     )
 }
 
+/// The server URL alone, for `curator login`. The config file is read only
+/// when no flag or variable gives a URL. Login overwrites the file, so a broken
+/// file must not block it when the URL is given elsewhere.
+///
+/// # Errors
+///
+/// Fails if no source sets a URL, if the URL does not parse, or if the file
+/// is needed for the URL and is not valid TOML.
+pub fn load_url(url_flag: Option<&str>) -> anyhow::Result<Url> {
+    load_url_from(
+        url_flag,
+        |key| std::env::var(key).ok(),
+        config_path().as_deref(),
+    )
+}
+
 /// Writes the URL and token (if any) to the config file, creating it with mode
 /// 0600 on Unix. Returns the path written.
 ///
@@ -88,11 +104,34 @@ fn resolve(
         token = token.or(stored.token).filter(|value| !value.is_empty());
     }
 
+    Ok((parse_url(url)?, token))
+}
+
+fn load_url_from(
+    url_flag: Option<&str>,
+    env: impl Fn(&str) -> Option<String>,
+    file: Option<&Path>,
+) -> anyhow::Result<Url> {
+    let url = url_flag
+        .map(str::to_owned)
+        .or_else(|| env(URL_VAR))
+        .filter(|value| !value.is_empty());
+    let url = match url {
+        Some(url) => Some(url),
+        None => match file {
+            Some(path) => read_file(path)?.url.filter(|value| !value.is_empty()),
+            None => None,
+        },
+    };
+    parse_url(url)
+}
+
+/// Parses the URL text from the first source that set one.
+fn parse_url(url: Option<String>) -> anyhow::Result<Url> {
     let Some(url) = url else {
         bail!("no curator server URL: pass --url, set CURATOR_URL, or run `curator login`");
     };
-    let url = Url::parse(&url).with_context(|| format!("invalid curator URL {url:?}"))?;
-    Ok((url, token))
+    Url::parse(&url).with_context(|| format!("invalid curator URL {url:?}"))
 }
 
 /// Reads the config file. A missing file is an empty config.
@@ -253,6 +292,32 @@ mod tests {
 
         assert_eq!(url.as_str(), "http://flag.example/");
         assert_eq!(token.as_deref(), Some("flag-token"));
+    }
+
+    #[test]
+    fn login_url_ignores_a_broken_file_when_the_flag_gives_the_url() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let broken = write_config(dir.path(), "this is not = = toml");
+
+        let url = load_url_from(
+            Some("http://flag.example"),
+            env_of(&[]),
+            Some(broken.as_path()),
+        )
+        .expect("the file is not needed for the URL");
+
+        assert_eq!(url.as_str(), "http://flag.example/");
+    }
+
+    #[test]
+    fn login_url_reads_the_file_when_nothing_else_gives_one() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let broken = write_config(dir.path(), "this is not = = toml");
+
+        let err = load_url_from(None, env_of(&[]), Some(broken.as_path()))
+            .expect_err("the broken file is the only URL source");
+
+        assert!(err.to_string().contains("invalid config file"), "{err}");
     }
 
     #[test]

@@ -12,6 +12,18 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    /// What `curator login` needs: the URL, and no token. A broken config
+    /// file blocks login only when it is the sole source of the URL.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no URL is configured anywhere, or the config file is needed and unreadable.
+    pub fn for_login(url: Option<&str>, json: bool) -> anyhow::Result<Self> {
+        let url = curator_client::config::load_url(url)?;
+        let client = Client::new(url.clone(), None);
+        Ok(Self { url, client, json })
+    }
+
     /// Resolves the URL and token from the flags, the environment and the config file.
     ///
     /// # Errors
