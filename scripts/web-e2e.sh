@@ -126,17 +126,25 @@ CURATOR_GITHUB_API_URL="$GITHUB_STUB_API_BASE" \
     "$BIN" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 
-for _ in $(seq 1 100); do
-    if curl -fsS "$BASE/readyz" >/dev/null 2>&1; then
-        break
-    fi
+ensure_server_alive() {
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+        wait "$SERVER_PID" 2>/dev/null || true
         echo "curator-server exited early" >&2
         exit 1
     fi
+}
+
+ensure_server_alive
+for _ in $(seq 1 100); do
+    ensure_server_alive
+    if curl -fsS "$BASE/readyz" >/dev/null 2>&1; then
+        break
+    fi
     sleep 0.2
 done
+ensure_server_alive
 curl -fsS "$BASE/readyz" >/dev/null
+ensure_server_alive
 
 step "playwright smoke test"
 (cd "$ROOT/web" && CURATOR_E2E_BASE="$BASE" CURATOR_E2E_GITHUB_WEB="$GITHUB_STUB_WEB_BASE" npx playwright test)

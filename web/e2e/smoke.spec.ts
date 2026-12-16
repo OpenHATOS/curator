@@ -127,6 +127,8 @@ test('github sign-in', async ({ page, baseURL }) => {
   expect(callbackResponse.headers()['content-type']).toContain('text/html')
   expect(callbackResponse.headers()['content-security-policy']).toBe("default-src 'none'")
   expect(callbackResponse.headers()['location']).toBeUndefined()
+  // The <meta http-equiv="refresh"> tag content is asserted in crates/server/tests/github_auth.rs:673.
+  expect(callbackResponse.headers()['refresh']).toBeUndefined()
   expect(callbackResponse.request().redirectedTo()).toBeNull()
 
   const rootNavRequest = await rootNavPromise
