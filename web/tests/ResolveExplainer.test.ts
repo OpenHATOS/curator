@@ -35,7 +35,55 @@ describe('ResolveExplainer', () => {
     await wrapper.get('input[name="crate"]').setValue('serde')
     await wrapper.get('form').trigger('submit')
 
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Fails closed at crates-io'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('serde: Fails closed at crates-io'))
+  })
+
+  it('headline_names_the_crate_when_not_found', async () => {
+    const result: ResolveResult = {
+      virtual_repo: 'rust',
+      crate_name: 'nothing-here',
+      fail_closed: false,
+      multiple_members_have_name: false,
+      members: [{ member: 'private', kind: 'local', state: 'absent' }],
+    }
+    registerEndpoint('/api/v1/admin/resolve/rust/nothing-here', () => result)
+
+    const wrapper = await mountSuspended(ResolveExplainer, { props: { virtualRepo: 'rust' } })
+    await wrapper.get('input[name="crate"]').setValue('nothing-here')
+    await wrapper.get('form').trigger('submit')
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('nothing-here: Not found'))
+  })
+
+  it('new_lookup_clears_the_previous_result', async () => {
+    const first: ResolveResult = {
+      virtual_repo: 'rust',
+      crate_name: 'tokio',
+      owner: 'private',
+      fail_closed: false,
+      multiple_members_have_name: false,
+      members: [{ member: 'private', kind: 'local', state: 'owns' }],
+    }
+    let release: () => void = () => {}
+    registerEndpoint('/api/v1/admin/resolve/rust/tokio', () => first)
+    registerEndpoint('/api/v1/admin/resolve/rust/slow', async () => {
+      await new Promise<void>((resolve) => (release = resolve))
+      return { ...first, crate_name: 'slow', owner: 'crates-io' }
+    })
+
+    const wrapper = await mountSuspended(ResolveExplainer, { props: { virtualRepo: 'rust' } })
+    await wrapper.get('input[name="crate"]').setValue('tokio')
+    await wrapper.get('form').trigger('submit')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('tokio: Served from private'))
+
+    await wrapper.get('input[name="crate"]').setValue('slow')
+    await wrapper.get('form').trigger('submit')
+
+    await vi.waitFor(() => expect(wrapper.text()).not.toContain('tokio: Served from private'))
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+
+    release()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('slow: Served from crates-io'))
   })
 
   it('owner_headline_marks_unchecked_members', async () => {
@@ -53,7 +101,7 @@ describe('ResolveExplainer', () => {
     await wrapper.get('input[name="crate"]').setValue('tokio')
     await wrapper.get('form').trigger('submit')
 
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Served from private'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('tokio: Served from private'))
     expect(wrapper.text()).toContain('not checked')
   })
 })

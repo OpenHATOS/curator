@@ -36,10 +36,10 @@ const headline = computed(() => {
   if (!found) return ''
   if (found.fail_closed) {
     const blocker = rows.value.find((row) => row.state === 'unavailable')
-    return `Fails closed at ${blocker?.member ?? 'a member'}`
+    return `${found.crate_name}: Fails closed at ${blocker?.member ?? 'a member'}`
   }
-  if (found.owner) return `Served from ${found.owner}`
-  return 'Not found'
+  if (found.owner) return `${found.crate_name}: Served from ${found.owner}`
+  return `${found.crate_name}: Not found`
 })
 
 function stateLabel(state: string): string {
@@ -55,6 +55,8 @@ function stateColor(state: string): 'success' | 'error' | 'neutral' {
 async function explain() {
   const crate = crateName.value.trim()
   if (!crate) return
+  // The previous answer describes a different lookup, so it goes before the new one is sent.
+  result.value = null
   pending.value = true
   try {
     const [answer, repo] = await Promise.all([
