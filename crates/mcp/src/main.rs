@@ -1,4 +1,5 @@
-//! `curator-mcp`: read-only MCP server for a curator registry, over stdio.
+//! `curator-mcp`: MCP server for a curator registry, over stdio. It is
+//! read-only unless started with `--allow-writes`.
 //!
 //! Reads the same `CURATOR_URL` and `CURATOR_TOKEN` environment variables and
 //! config file as the `curator` CLI. Stdout carries only MCP protocol traffic;
@@ -15,7 +16,7 @@ use rmcp::ServiceExt;
 #[command(
     name = "curator-mcp",
     version,
-    about = "Read-only MCP server for a curator registry"
+    about = "MCP server for a curator registry, read-only unless --allow-writes"
 )]
 struct Cli {
     /// Server URL. Overrides `CURATOR_URL` and the config file.
@@ -35,13 +36,14 @@ async fn main() -> ExitCode {
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err}");
+            // `{err:#}` keeps the cause chain, such as the parser's message.
+            eprintln!("error: {err:#}");
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(cli: Cli) -> anyhow::Result<()> {
     let (url, token) = config::load(cli.url.as_deref(), cli.token.as_deref())?;
     let server = CuratorMcp::new(Client::new(url, token), cli.allow_writes)
         .serve(rmcp::transport::stdio())
