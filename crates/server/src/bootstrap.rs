@@ -4,7 +4,6 @@
 use anyhow::{Result, anyhow};
 use argon2::{Argon2, PasswordHasher};
 use curator_core::api::RepoKind;
-use rand::distr::{Alphanumeric, SampleString};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -14,10 +13,10 @@ use crate::{
 };
 
 const ADMIN_USERNAME: &str = "admin";
-const GENERATED_PASSWORD_LEN: usize = 24;
 
 /// Create the default repos (only when the repo table is empty) and the
-/// `admin` user (only when it does not exist yet).
+/// `admin` user (only when `admin_password` is set and the user does not
+/// exist yet).
 ///
 /// # Errors
 ///
@@ -57,6 +56,9 @@ async fn seed_default_repos(pool: &PgPool) -> Result<()> {
 }
 
 async fn seed_admin(pool: &PgPool, config: &Config) -> Result<()> {
+    let Some(password) = config.admin_password.as_deref() else {
+        return Ok(());
+    };
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM admin_user WHERE username = $1)")
             .bind(ADMIN_USERNAME)
@@ -66,11 +68,6 @@ async fn seed_admin(pool: &PgPool, config: &Config) -> Result<()> {
         return Ok(());
     }
 
-    let password = config.admin_password.clone().unwrap_or_else(|| {
-        let generated = Alphanumeric.sample_string(&mut rand::rng(), GENERATED_PASSWORD_LEN);
-        tracing::warn!("generated admin password: {generated}");
-        generated
-    });
     let hash = Argon2::default()
         .hash_password(password.as_bytes())
         .map_err(|err| anyhow!("hashing admin password: {err}"))?

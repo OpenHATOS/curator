@@ -9,6 +9,7 @@ pub mod cargo_api;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod github;
 pub mod repos;
 pub mod settings;
 pub mod state;

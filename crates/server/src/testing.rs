@@ -45,6 +45,7 @@ pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> Te
         max_publish_bytes: 10 * 1024 * 1024,
         upstream_timeout_secs: 30,
         admin_password: Some("test-pass".into()),
+        github: None,
     };
     customize(&mut config);
     crate::bootstrap::run(&pool, &config)

@@ -12,6 +12,12 @@ use url::Url;
 
 const DEFAULT_MAX_PUBLISH_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_UPSTREAM_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_ROLE_CHECK_INTERVAL_SECS: u64 = 3600;
+const DEFAULT_OUTAGE_GRACE_SECS: u64 = 86400;
+const DEFAULT_GITHUB_WEB_URL: &str = "https://github.com";
+const DEFAULT_GITHUB_API_URL: &str = "https://api.github.com";
+/// The number of keys that must all be set for GitHub sign-in.
+const GITHUB_LOGIN_KEYS: usize = 3;
 
 /// Not `Debug`-derived: the `Debug` impl below hides the secrets.
 #[derive(Clone, Deserialize)]
@@ -31,6 +37,58 @@ pub struct Config {
     pub upstream_timeout_secs: u64,
     #[serde(default)]
     pub admin_password: Option<String>,
+    #[serde(default)]
+    pub github: Option<GithubConfig>,
+}
+
+/// Sign-in with a GitHub App. The three login keys default to empty, so a
+/// partly written `[github]` section is reported by [`Config::validate`]
+/// rather than as a serde error.
+#[derive(Clone, Deserialize)]
+pub struct GithubConfig {
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+    #[serde(default)]
+    pub org: String,
+    #[serde(default = "default_role_check_interval_secs")]
+    pub role_check_interval_secs: u64,
+    #[serde(default = "default_outage_grace_secs")]
+    pub outage_grace_secs: u64,
+    #[serde(default = "default_github_web_url")]
+    pub web_url: Url,
+    #[serde(default = "default_github_api_url")]
+    pub api_url: Url,
+}
+
+impl fmt::Debug for GithubConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GithubConfig")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("org", &self.org)
+            .field("role_check_interval_secs", &self.role_check_interval_secs)
+            .field("outage_grace_secs", &self.outage_grace_secs)
+            .field("web_url", &self.web_url)
+            .field("api_url", &self.api_url)
+            .finish()
+    }
+}
+
+impl GithubConfig {
+    /// The login keys that are still empty, in the order the docs list them.
+    fn missing_keys(&self) -> Vec<&'static str> {
+        [
+            ("client_id", &self.client_id),
+            ("client_secret", &self.client_secret),
+            ("org", &self.org),
+        ]
+        .into_iter()
+        .filter(|(_, value)| value.is_empty())
+        .map(|(name, _)| name)
+        .collect()
+    }
 }
 
 impl fmt::Debug for Config {
@@ -47,6 +105,7 @@ impl fmt::Debug for Config {
                 "admin_password",
                 &self.admin_password.as_ref().map(|_| "<redacted>"),
             )
+            .field("github", &self.github)
             .finish()
     }
 }
@@ -84,6 +143,22 @@ fn default_upstream_timeout_secs() -> u64 {
     DEFAULT_UPSTREAM_TIMEOUT_SECS
 }
 
+fn default_role_check_interval_secs() -> u64 {
+    DEFAULT_ROLE_CHECK_INTERVAL_SECS
+}
+
+fn default_outage_grace_secs() -> u64 {
+    DEFAULT_OUTAGE_GRACE_SECS
+}
+
+fn default_github_web_url() -> Url {
+    Url::parse(DEFAULT_GITHUB_WEB_URL).expect("built-in GitHub web URL is valid")
+}
+
+fn default_github_api_url() -> Url {
+    Url::parse(DEFAULT_GITHUB_API_URL).expect("built-in GitHub API URL is valid")
+}
+
 impl Config {
     /// Load configuration. Precedence, highest first: `CURATOR_*` env vars,
     /// plain `DATABASE_URL`, the TOML file, then built-in defaults.
@@ -102,7 +177,44 @@ impl Config {
             // `(key, value)` tuple is global, which would override `CURATOR_*`.
             figment = figment.merge(Serialized::default("database_url", url));
         }
-        Ok(figment.merge(Env::prefixed("CURATOR_")).extract()?)
+        Ok(figment
+            .merge(Env::prefixed("CURATOR_"))
+            // `CURATOR_GITHUB_CLIENT_ID` and the other keys nest under [github].
+            .merge(Env::prefixed("CURATOR_GITHUB_").map(|key| format!("github.{key}").into()))
+            .extract()?)
+    }
+
+    /// Check that the server has a way to sign in: `admin_password`, or the
+    /// full `[github]` login. A partly written `[github]` section is an error
+    /// even when `admin_password` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the missing settings when neither login method
+    /// is configured, or when `[github]` has only some of its keys.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let github_missing = self
+            .github
+            .as_ref()
+            .map_or_else(Vec::new, GithubConfig::missing_keys);
+        let github_complete = self.github.is_some() && github_missing.is_empty();
+        // Some login keys set, but not all: an error even with a password.
+        if !github_missing.is_empty() && github_missing.len() < GITHUB_LOGIN_KEYS {
+            anyhow::bail!(
+                "[github] is only partly configured: missing {}. Set client_id, client_secret \
+                 and org together (CURATOR_GITHUB_CLIENT_ID, CURATOR_GITHUB_CLIENT_SECRET, \
+                 CURATOR_GITHUB_ORG), or remove the [github] section.",
+                github_missing.join(", ")
+            );
+        }
+        if !github_complete && self.admin_password.is_none() {
+            anyhow::bail!(
+                "no login method is configured: set admin_password (CURATOR_ADMIN_PASSWORD), \
+                 or set client_id, client_secret and org in [github] (CURATOR_GITHUB_CLIENT_ID, \
+                 CURATOR_GITHUB_CLIENT_SECRET, CURATOR_GITHUB_ORG)"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -120,7 +232,24 @@ mod tests {
             max_publish_bytes: DEFAULT_MAX_PUBLISH_BYTES,
             upstream_timeout_secs: DEFAULT_UPSTREAM_TIMEOUT_SECS,
             admin_password: admin_password.map(str::to_owned),
+            github: None,
         }
+    }
+
+    fn github(client_id: &str, client_secret: &str, org: &str) -> GithubConfig {
+        GithubConfig {
+            client_id: client_id.to_owned(),
+            client_secret: client_secret.to_owned(),
+            org: org.to_owned(),
+            role_check_interval_secs: DEFAULT_ROLE_CHECK_INTERVAL_SECS,
+            outage_grace_secs: DEFAULT_OUTAGE_GRACE_SECS,
+            web_url: default_github_web_url(),
+            api_url: default_github_api_url(),
+        }
+    }
+
+    fn validation_error(config: &Config) -> String {
+        format!("{:#}", config.validate().expect_err("validation fails"))
     }
 
     #[test]
@@ -139,5 +268,55 @@ mod tests {
     fn debug_handles_unparsable_database_url() {
         let debug = format!("{:?}", config("not a url with a secret", None));
         assert!(!debug.contains("secret"), "{debug}");
+    }
+
+    #[test]
+    fn debug_redacts_github_client_secret() {
+        let mut config = config("postgres://localhost/curator", None);
+        config.github = Some(github("Iv1.public", "gh-secret-value", "acme"));
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("gh-secret-value"), "{debug}");
+        assert!(debug.contains("Iv1.public"), "{debug}");
+    }
+
+    #[test]
+    fn validate_accepts_password_login() {
+        let config = config("postgres://localhost/curator", Some("pw"));
+        config.validate().expect("password login is enough");
+    }
+
+    #[test]
+    fn validate_accepts_complete_github_login() {
+        let mut config = config("postgres://localhost/curator", None);
+        config.github = Some(github("Iv1.public", "secret", "acme"));
+        config.validate().expect("GitHub login is enough");
+    }
+
+    #[test]
+    fn validate_refuses_without_any_login_method() {
+        let message = validation_error(&config("postgres://localhost/curator", None));
+        assert!(message.contains("admin_password"), "{message}");
+        assert!(message.contains("[github]"), "{message}");
+        for key in ["client_id", "client_secret", "org"] {
+            assert!(message.contains(key), "{message}");
+        }
+    }
+
+    #[test]
+    fn validate_refuses_partial_github_even_with_password() {
+        let mut config = config("postgres://localhost/curator", Some("pw"));
+        config.github = Some(github("Iv1.public", "", ""));
+        let message = validation_error(&config);
+        assert!(message.contains("client_secret"), "{message}");
+        assert!(message.contains("org"), "{message}");
+    }
+
+    #[test]
+    fn validate_refuses_partial_github_alone() {
+        let mut config = config("postgres://localhost/curator", None);
+        config.github = Some(github("", "secret", ""));
+        let message = validation_error(&config);
+        assert!(message.contains("client_id"), "{message}");
+        assert!(message.contains("org"), "{message}");
     }
 }

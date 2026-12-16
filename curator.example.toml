@@ -7,4 +7,6 @@ data_dir = "data"
 # static_dir = "web/dist"
 max_publish_bytes = 10485760
 upstream_timeout_secs = 30
+# Required unless the [github] sign-in is fully configured. The server refuses to
+# start without one of the two.
 admin_password = "change-me"

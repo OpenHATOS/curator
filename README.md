@@ -13,19 +13,19 @@ just server     # runs curator-server with curator.example.toml on 127.0.0.1:808
 
 The server creates the default repositories `crates-io` (pull-through cache of
 crates.io), `private` (local) and `rust` (virtual, searches `private` first, then
-`crates-io`). It also creates the `admin` user.
+`crates-io`).
 
-The admin password comes from `admin_password` in the config file (or
-`CURATOR_ADMIN_PASSWORD`). The example config sets it to `change-me`. If neither
-is set, the server generates a password and logs it once on first start:
+The server needs a way to sign in, so it refuses to start unless one is set:
 
-```
-WARN curator_server::bootstrap: generated admin password: <password>
-```
+- `admin_password` in the config file (or `CURATOR_ADMIN_PASSWORD`). When it is
+  set, the server creates the `admin` user with this password. The example
+  config sets it to `change-me`.
+- Or a complete `[github]` section (`client_id`, `client_secret` and `org`, or
+  the matching `CURATOR_GITHUB_*` variables). A partly written section is an
+  error, and the message names the missing keys.
 
-Sign in as `admin` with that password, for example
-`POST /api/v1/auth/login`. The generated password is printed only when the
-`admin` user is created, so save it then.
+The server does not generate a password. Sign in as `admin` with
+`POST /api/v1/auth/login`.
 
 To run the container image instead:
 
@@ -53,10 +53,8 @@ container image builds it into `/app/ui`.
   `npx playwright install chromium`.
 
 Sign in as `admin`. The password is `admin_password` from the config file, or
-`CURATOR_ADMIN_PASSWORD`, which takes precedence. If neither is set, the server
-generates one and logs it on first start, as described above. The `admin` user
-is created only once. Changing the setting later does not change an existing
-admin user.
+`CURATOR_ADMIN_PASSWORD`, which takes precedence. The `admin` user is created
+only once. Changing the setting later does not change an existing admin user.
 
 ## Cargo setup
 

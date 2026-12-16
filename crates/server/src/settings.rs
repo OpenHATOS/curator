@@ -78,6 +78,7 @@ mod tests {
             max_publish_bytes: 1,
             upstream_timeout_secs: 1,
             admin_password: None,
+            github: None,
         }
     }
 

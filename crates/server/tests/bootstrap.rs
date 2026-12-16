@@ -14,6 +14,7 @@ fn config(admin_password: Option<&str>) -> Config {
         max_publish_bytes: 10 * 1024 * 1024,
         upstream_timeout_secs: 30,
         admin_password: admin_password.map(Into::into),
+        github: None,
     }
 }
 
@@ -76,14 +77,10 @@ async fn bootstrap_respects_existing_repos(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn bootstrap_generates_admin_password_when_unset(pool: PgPool) {
+async fn no_admin_row_without_password(pool: PgPool) {
     bootstrap::run(&pool, &config(None)).await.unwrap();
     bootstrap::run(&pool, &config(None)).await.unwrap();
 
-    assert_eq!(count(&pool, "SELECT count(*) FROM admin_user").await, 1);
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM admin_user")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(hash.starts_with("$argon2id$"));
+    assert_eq!(count(&pool, "SELECT count(*) FROM admin_user").await, 0);
+    assert_eq!(count(&pool, "SELECT count(*) FROM repositories").await, 3);
 }

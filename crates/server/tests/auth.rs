@@ -334,6 +334,7 @@ async fn require_read_follows_setting(pool: PgPool) {
         max_publish_bytes: 1,
         upstream_timeout_secs: 1,
         admin_password: None,
+        github: None,
     };
     let state = AppState::new(pool.clone(), config).unwrap();
     let anonymous = MaybePrincipal(None);

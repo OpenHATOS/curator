@@ -250,6 +250,7 @@ async fn stale_not_found_trusted_during_outage(pool: PgPool) {
         max_publish_bytes: 10 * 1024 * 1024,
         upstream_timeout_secs: 5,
         admin_password: None,
+        github: None,
     };
     let state = AppState::new(pool.clone(), config).expect("state");
     let repo: RepoRow = create_repo(

@@ -148,6 +148,7 @@ fn state_for(pool: &PgPool) -> AppState {
         max_publish_bytes: 10 * 1024 * 1024,
         upstream_timeout_secs: 5,
         admin_password: None,
+        github: None,
     };
     AppState::new(pool.clone(), config).expect("app state")
 }
