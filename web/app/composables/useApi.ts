@@ -1,4 +1,3 @@
-import type { Me } from '~/types'
 import { isLoginPath } from '~/utils/loginPath'
 
 export class ApiError extends Error {
@@ -65,24 +64,21 @@ export function useApi() {
       )
       if (status === 401 && !NO_REDIRECT_ON_401.has(path) && !isLoginPath(route.path)) {
         // The cached user belongs to the ended session, so it is dropped before the redirect.
-        useState<Me | null>('me', () => null).value = null
+        useMe().clear()
         await navigateTo(`/login?reason=expired&next=${encodeURIComponent(route.fullPath)}`)
       } else if (status === 403 && path !== '/api/v1/auth/me') {
         // Refresh cached identity so obsolete owner controls disappear on demotion or outage cap.
+        const { me, refresh } = useMe()
         try {
-          useState<Me | null>('me', () => null).value = await $fetch<Me>('/api/v1/auth/me', {
-            credentials: 'include',
-          })
+          await refresh()
         } catch (refreshErr) {
-          const refreshStatus =
-            (refreshErr as { status?: number; statusCode?: number }).status ??
-            (refreshErr as { statusCode?: number }).statusCode ??
-            0
-          if (refreshStatus === 401 || refreshStatus === 403) {
-            useState<Me | null>('me', () => null).value = null
-            if (refreshStatus === 401 && !isLoginPath(route.path)) {
-              await navigateTo(`/login?reason=expired&next=${encodeURIComponent(route.fullPath)}`)
-            }
+          if (
+            refreshErr instanceof ApiError &&
+            refreshErr.status === 401 &&
+            me.value === null &&
+            !isLoginPath(route.path)
+          ) {
+            await navigateTo(`/login?reason=expired&next=${encodeURIComponent(route.fullPath)}`)
           }
         }
       }

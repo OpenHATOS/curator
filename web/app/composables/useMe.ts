@@ -9,16 +9,25 @@ import type { Me } from '~/types'
  */
 export function useMe() {
   const me = useState<Me | null>('me', () => null)
+  const seq = useState<number>('me-seq', () => 0)
   const isOwner = computed(() => me.value?.role === 'owner')
 
-  /** Fetches /api/v1/auth/me, replacing whatever is cached. */
+  function commit(token: number, next: Me | null) {
+    if (token === seq.value) {
+      me.value = next
+    }
+  }
+
+  /** Fetches /api/v1/auth/me, replacing whatever is cached unless superseded. */
   async function refresh(): Promise<Me> {
+    const token = ++seq.value
     try {
-      me.value = await useApi().get<Me>('/api/v1/auth/me')
-      return me.value
+      const next = await useApi().get<Me>('/api/v1/auth/me')
+      commit(token, next)
+      return next
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        me.value = null
+        commit(token, null)
       }
       throw err
     }
@@ -38,6 +47,7 @@ export function useMe() {
   }
 
   function clear() {
+    seq.value += 1
     me.value = null
   }
 
