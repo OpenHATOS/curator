@@ -1,8 +1,9 @@
-//! Read-only MCP server for a curator registry.
+//! MCP server for a curator registry.
 //!
-//! Every tool here only reads: it lists repositories, searches crates, explains
-//! ownership, or shows stats and the audit log. Write tools are registered only
-//! when the server starts with `--allow-writes`.
+//! Read tools list repositories, search crates, explain ownership, or show stats
+//! and the audit log. They are always registered. Write tools change membership
+//! or yank state, and are registered only when the server starts with
+//! `--allow-writes`; without it they are unknown tools.
 
 use curator_client::{Client, ClientError};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -11,12 +12,15 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-const INSTRUCTIONS: &str = "Read-only access to a curator registry, which hosts remote repositories \
+const INSTRUCTIONS: &str = "Access to a curator registry, which hosts remote repositories \
 (a crates.io cache), local repositories (privately published crates) and virtual repositories. \
 A virtual repository resolves each crate name from its ordered members: the highest member that has \
 the name owns it. If a higher member cannot answer, the virtual repository fails closed instead of \
-serving a lower member. Use resolve_crate to explain which member owns a crate name.";
+serving a lower member. Use resolve_crate to explain which member owns a crate name. Write tools, \
+when present, change a virtual repository's member order, which changes which repository supplies \
+each crate, or force a version's yank state.";
 
 /// Arguments for `get_repository`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -63,30 +67,49 @@ pub struct AuditLogArgs {
     pub page: Option<u32>,
 }
 
-/// MCP server exposing a curator registry's admin API, read-only by default.
+/// Arguments for `set_virtual_members`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetVirtualMembersArgs {
+    /// The virtual repository to change.
+    pub virtual_repo: String,
+    /// Member repository names, highest precedence first.
+    pub members: Vec<String>,
+}
+
+/// Arguments for `set_yank_override`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetYankOverrideArgs {
+    /// Repository that holds the version.
+    pub repo: String,
+    /// Crate name.
+    pub name: String,
+    /// Exact version, such as `0.1.0`.
+    pub version: String,
+    /// `true` forces the version yanked, `false` forces it not yanked, and
+    /// `null` clears the override.
+    pub yanked: Option<bool>,
+}
+
+/// MCP server exposing a curator registry's admin API.
 #[derive(Debug)]
 pub struct CuratorMcp {
     client: Client,
-    /// Set by `--allow-writes`. Write tools are added in a later change; until
-    /// then nothing reads it.
-    #[allow(
-        dead_code,
-        reason = "read by the write tools added with --allow-writes"
-    )]
-    allow_writes: bool,
-    #[expect(dead_code, reason = "read by the code #[tool_handler] generates")]
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl CuratorMcp {
-    /// Creates a server that talks to the registry through `client`.
+    /// Creates a server that talks to the registry through `client`. Write
+    /// tools are registered only when `allow_writes` is true.
     #[must_use]
     pub fn new(client: Client, allow_writes: bool) -> Self {
+        let mut tool_router = Self::tool_router();
+        if allow_writes {
+            tool_router.merge(Self::write_tool_router());
+        }
         Self {
             client,
-            allow_writes,
-            tool_router: Self::tool_router(),
+            tool_router,
         }
     }
 
@@ -163,9 +186,48 @@ impl CuratorMcp {
     }
 }
 
+#[tool_router(router = write_tool_router)]
+impl CuratorMcp {
+    #[tool(
+        description = "Replace the ordered member list of a virtual repository. Changing the order changes which repository supplies each crate name. Returns the updated repository."
+    )]
+    async fn set_virtual_members(
+        &self,
+        Parameters(args): Parameters<SetVirtualMembersArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(json_result(
+            self.client
+                .set_members(&args.virtual_repo, &args.members)
+                .await,
+        ))
+    }
+
+    #[tool(
+        description = "Force a crate version yanked or not yanked, or clear the override with yanked set to null. Affects what cargo sees for that version in the repository."
+    )]
+    async fn set_yank_override(
+        &self,
+        Parameters(args): Parameters<SetYankOverrideArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let outcome = self
+            .client
+            .set_yank_override(&args.repo, &args.name, &args.version, args.yanked)
+            .await
+            .map(|()| {
+                json!({
+                    "repo": args.repo,
+                    "name": args.name,
+                    "version": args.version,
+                    "yanked": args.yanked,
+                })
+            });
+        Ok(json_result(outcome))
+    }
+}
+
 // The macro generates async trait methods that do not await.
 #[allow(clippy::unused_async_trait_impl)]
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for CuratorMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())

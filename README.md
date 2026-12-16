@@ -72,7 +72,42 @@ cargo search --registry curator my-crate
 Dependencies stay plain, for example `my-crate = "1"`. They resolve through the
 replacement to curator, so private and crates.io crates both work.
 
-## Public URL behind a TLS reverse proxy
+## CLI and MCP
+
+Install the `curator` command-line client and the `curator-mcp` MCP server from
+a checkout:
+
+```sh
+cargo install --path crates/cli
+cargo install --path crates/mcp
+```
+
+Both read the server URL and token from `CURATOR_URL` and `CURATOR_TOKEN`, or
+from `~/.config/curator/config.toml`. The `--url` and `--token` flags override
+both.
+
+To use the MCP server from Claude Code, add a `.mcp.json` file to the project.
+Do not commit a real token; set it locally:
+
+```json
+{
+  "mcpServers": {
+    "curator": {
+      "command": "curator-mcp",
+      "env": {
+        "CURATOR_URL": "https://registry.example.com/",
+        "CURATOR_TOKEN": "<token>"
+      }
+    }
+  }
+}
+```
+
+The MCP tools are read-only by default. Add `"--allow-writes"` to the server's
+`args` to register the write tools, such as `set_virtual_members` and
+`set_yank_override`. Without that flag they are not registered at all.
+
+## Public URL behind a TLS reverse proxy## Public URL behind a TLS reverse proxy
 
 When Curator runs behind a TLS reverse proxy, set `public_url` to the address
 clients use, for example `https://registry.example.com/`. Set it in the config

@@ -610,7 +610,6 @@ dependencies = [
 name = "curator-mcp"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "curator-client",
  "curator-server",
@@ -621,6 +620,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "url",
+ "wiremock",
 ]
 
 [[package]]
