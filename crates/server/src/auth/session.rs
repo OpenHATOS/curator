@@ -212,7 +212,8 @@ pub async fn logout(
 ///
 /// # Errors
 ///
-/// Returns `Unauthorized` when there is no valid session or token.
+/// Returns `Unauthorized` when there is no valid session or token, and
+/// `Forbidden` when a recognized token has no active read access.
 #[utoipa::path(
     get,
     path = "/api/v1/auth/me",
@@ -220,10 +221,11 @@ pub async fn logout(
     responses(
         (status = 200, description = "The caller", body = Me),
         (status = 401, description = "No valid session or token"),
+        (status = 403, description = "Token has no active access"),
     )
 )]
 pub async fn me(principal: MaybePrincipal) -> Result<Json<Me>, AppError> {
-    let principal = principal.0.ok_or(AppError::Unauthorized)?;
+    let principal = super::require(&principal.0, curator_core::scope::Scope::Read)?;
     Ok(Json(Me {
         username: principal.username().to_owned(),
         role: principal.role.as_str().to_owned(),

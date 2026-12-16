@@ -10,7 +10,10 @@ use curator_core::{
     api::{CreateToken, Repo},
     scope::Scope,
 };
-use curator_server::testing::{TestApp, publish, spawn, spawn_with};
+use curator_server::{
+    auth::{Role, tokens, users},
+    testing::{TestApp, insert_github_user, publish, spawn, spawn_with, spawn_with_github},
+};
 use sqlx::PgPool;
 use tempfile::TempDir;
 use url::Url;
@@ -568,6 +571,40 @@ async fn login_with_bad_token_fails_without_saving(pool: PgPool) {
         out.stderr
     );
     assert!(!harness.config_file().exists());
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn login_with_blocked_creators_token_fails_without_overwriting_config(pool: PgPool) {
+    let harness = Harness {
+        app: spawn_with_github(pool.clone(), "acme").await,
+        home: tempfile::tempdir().expect("temp home"),
+    };
+    let base = harness.app.base.clone();
+    let good_token = new_token(&harness, "laptop", vec![Scope::Read]).await;
+    let first = harness
+        .exec(&base, None, &["--token", &good_token, "login"], &[])
+        .await;
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    let saved_before = std::fs::read_to_string(harness.config_file()).expect("read config");
+
+    // Create a GitHub user and token, then revoke the user's access.
+    let (user_id, _) = insert_github_user(&harness.app, "mona", Role::Member).await;
+    let (_, blocked_token) = tokens::create(&pool, Some(user_id), "ci", &[Scope::Read], None)
+        .await
+        .expect("token");
+    users::lose_access(&pool, user_id, "auth.role_lost", "removed")
+        .await
+        .expect("lose access");
+
+    let refused = harness
+        .exec(&base, None, &["--token", &blocked_token, "login"], &[])
+        .await;
+    assert_eq!(refused.code, 1, "{}", refused.stdout);
+    let saved_after = std::fs::read_to_string(harness.config_file()).expect("read config");
+    assert_eq!(
+        saved_after, saved_before,
+        "refused token login must leave existing config intact"
+    );
 }
 
 #[sqlx::test(migrations = "../server/migrations")]

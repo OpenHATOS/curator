@@ -28,6 +28,7 @@ async fn login_with_token(ctx: &Ctx, token: &str) -> Result<()> {
     let client = Client::new(ctx.url.clone(), Some(token.to_owned()));
     client.me().await.map_err(|err| match err {
         ClientError::Unauthorized => anyhow!("invalid token"),
+        ClientError::Forbidden => anyhow!("token has no active access"),
         other => other.into(),
     })?;
     curator_client::config::save(&ctx.url, Some(token))?;

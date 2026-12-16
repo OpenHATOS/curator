@@ -1462,3 +1462,31 @@ async fn org_change_requires_confirmation_and_refuses_old_grant_during_outage(po
         StatusCode::OK
     );
 }
+
+#[sqlx::test]
+async fn token_with_zero_effective_scopes_gets_403_on_me(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    let (user_id, _) = insert_github_user(&app, "mona", Role::Member).await;
+    let token = token_for(&pool, Some(user_id), &[Scope::Read]).await;
+    users::lose_access(&pool, user_id, "auth.role_lost", "removed")
+        .await
+        .expect("lose access");
+
+    assert_eq!(
+        status_with_token(&app, &token, ME).await,
+        StatusCode::FORBIDDEN,
+        "recognized token with zero effective scopes must get 403 on /auth/me"
+    );
+    assert_eq!(
+        status_with_token(&app, "cur_invalid", ME).await,
+        StatusCode::UNAUTHORIZED,
+        "invalid token must get 401 on /auth/me"
+    );
+    let anon = reqwest::Client::new()
+        .get(format!("{}{ME}", app.base))
+        .send()
+        .await
+        .expect("request")
+        .status();
+    assert_eq!(anon, StatusCode::UNAUTHORIZED);
+}
