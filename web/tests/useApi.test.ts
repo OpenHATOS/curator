@@ -32,4 +32,17 @@ describe('useApi', () => {
     expect(error).toBeInstanceOf(ApiError)
     expect(error).toMatchObject({ status: 409, detail: 'x' })
   })
+
+  it('401_on_login_page_with_trailing_slash_does_not_redirect', async () => {
+    registerEndpoint('/api/v1/admin/slash', (event) => {
+      setResponseStatus(event, 401)
+      return { errors: [{ detail: 'Unauthorized' }] }
+    })
+    await useRouter().push('/login/')
+    navigateTo.mockClear()
+
+    await expect(useApi().get('/api/v1/admin/slash')).rejects.toMatchObject({ status: 401 })
+
+    expect(navigateTo).not.toHaveBeenCalled()
+  })
 })

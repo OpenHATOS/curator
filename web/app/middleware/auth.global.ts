@@ -1,9 +1,5 @@
 import type { Me } from '~/types'
-
-// The static server redirects /login to /login/, so compare without the trailing slash.
-function isLoginPath(path: string): boolean {
-  return path.replace(/\/+$/, '') === '/login'
-}
+import { isLoginPath } from '~/utils/loginPath'
 
 export default defineNuxtRouteMiddleware(async (to) => {
   if (isLoginPath(to.path)) return

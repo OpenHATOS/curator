@@ -1,3 +1,5 @@
+import { isLoginPath } from '~/utils/loginPath'
+
 export class ApiError extends Error {
   readonly status: number
   readonly detail: string
@@ -59,7 +61,7 @@ export function useApi() {
         status,
         detailFrom(fetchError.data, fetchError.message ?? 'Request failed'),
       )
-      if (status === 401 && !NO_REDIRECT_ON_401.has(path) && route.path !== '/login') {
+      if (status === 401 && !NO_REDIRECT_ON_401.has(path) && !isLoginPath(route.path)) {
         await navigateTo(`/login?next=${encodeURIComponent(route.fullPath)}`)
       }
       throw apiError

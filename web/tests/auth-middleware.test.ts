@@ -40,4 +40,26 @@ describe('auth middleware', () => {
 
     expect(navigateTo).toHaveBeenCalledWith('/login?next=%2Frepos%2F')
   })
+
+  it('login_page_without_trailing_slash_is_not_protected', async () => {
+    registerEndpoint('/api/v1/auth/me', (event) => {
+      setResponseStatus(event, 401)
+      return { errors: [{ detail: 'Unauthorized' }] }
+    })
+
+    await run('/login')
+
+    expect(navigateTo).not.toHaveBeenCalled()
+  })
+
+  it('path_that_only_starts_with_login_is_protected', async () => {
+    registerEndpoint('/api/v1/auth/me', (event) => {
+      setResponseStatus(event, 401)
+      return { errors: [{ detail: 'Unauthorized' }] }
+    })
+
+    await run('/loginx')
+
+    expect(navigateTo).toHaveBeenCalledWith('/login?next=%2Floginx')
+  })
 })
