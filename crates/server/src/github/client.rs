@@ -227,22 +227,15 @@ impl Client {
             );
         };
         if let Some(error) = body.error {
-            // The code is safe to show. The description may echo a token, so
-            // it is never copied.
+            // Map recognized codes to fixed strings; never echo remote text into
+            // logs or audit entries.
             if error == "incorrect_client_credentials" {
                 tracing::error!(
                     "GitHub rejected the App client credentials; check client_id and client_secret in [github]"
                 );
                 return Answer::Unreachable("GitHub rejected the App client credentials".into());
             }
-            // Keep only the code's [a-z_] letters, at most 64 of them. A
-            // remote string must not reach the reason unchecked.
-            let code: String = error
-                .chars()
-                .filter(|c| c.is_ascii_lowercase() || *c == '_')
-                .take(64)
-                .collect();
-            return Answer::Lost(format!("GitHub refused the token request: {code}"));
+            return Answer::Lost(token_error_reason(&error).into());
         }
         if !status.is_success() {
             return Answer::Unreachable(format!("GitHub token endpoint returned {status}"));
@@ -341,6 +334,26 @@ fn rest_failure<T>(status: StatusCode, headers: &HeaderMap) -> Answer<T> {
 
 /// The reason a membership check gives when GitHub wants SSO authorisation.
 pub const SSO_REASON: &str = "GitHub requires SSO authorization for this org";
+
+/// Maps recognized GitHub token-endpoint error codes to fixed messages and
+/// collapses unexpected values to a generic reason.
+fn token_error_reason(code: &str) -> &'static str {
+    match code {
+        "bad_verification_code" => "GitHub refused the token request: bad_verification_code",
+        "bad_refresh_token" => "GitHub refused the token request: bad_refresh_token",
+        "expired_token" => "GitHub refused the token request: expired_token",
+        "invalid_grant" => "GitHub refused the token request: invalid_grant",
+        "invalid_request" => "GitHub refused the token request: invalid_request",
+        "invalid_client" => "GitHub refused the token request: invalid_client",
+        "unauthorized_client" => "GitHub refused the token request: unauthorized_client",
+        "unsupported_grant_type" => "GitHub refused the token request: unsupported_grant_type",
+        "redirect_uri_mismatch" => "GitHub refused the token request: redirect_uri_mismatch",
+        "access_denied" => "GitHub refused the token request: access_denied",
+        "application_suspended" => "GitHub refused the token request: application_suspended",
+        "unverified_user_email" => "GitHub refused the token request: unverified_user_email",
+        _ => "GitHub refused the token request: unknown_error",
+    }
+}
 
 /// A network failure, without the URL. The URL never holds a token, but
 /// keeping it out is simpler than checking.
@@ -477,6 +490,23 @@ mod tests {
             code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
             "{reason}"
         );
+    }
+
+    #[tokio::test]
+    async fn unknown_token_error_uses_fixed_generic_reason() {
+        let (server, client) = setup().await;
+        Mock::given(method("POST"))
+            .and(path("/login/oauth/access_token"))
+            .respond_with(token_reply(json!({
+                "error": "Bad_Code 123 unexpected_lowercase_material"
+            })))
+            .mount(&server)
+            .await;
+        let Answer::Lost(reason) = client.refresh("ghr_old").await else {
+            panic!("expected lost");
+        };
+        assert_eq!(reason, "GitHub refused the token request: unknown_error");
+        assert!(!reason.contains("unexpected_lowercase_material"), "{reason}");
     }
 
     #[tokio::test]
