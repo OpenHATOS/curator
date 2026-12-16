@@ -197,7 +197,8 @@ async function revoke() {
     <UModal
       :open="creating"
       :title="createTitle"
-      @update:open="(value: boolean) => { if (!value) closeCreate() }"
+      :dismissible="!pending"
+      @update:open="(value: boolean) => { if (!value && !pending) closeCreate() }"
     >
       <template #body>
         <div v-if="created" class="flex flex-col gap-4">
@@ -246,7 +247,7 @@ async function revoke() {
             <UButton label="Done" @click="closeCreate" />
           </template>
           <template v-else>
-            <UButton label="Cancel" variant="ghost" color="neutral" @click="closeCreate" />
+            <UButton label="Cancel" variant="ghost" color="neutral" :disabled="pending" @click="closeCreate" />
             <UButton label="Create token" :loading="pending" @click="create" />
           </template>
         </div>

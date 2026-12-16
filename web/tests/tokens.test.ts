@@ -148,4 +148,36 @@ describe('tokens page', () => {
     await button('Revoke token')?.click()
     await vi.waitFor(() => expect(deletes).toEqual(['DELETE']))
   })
+
+  it('modal_cannot_close_while_the_create_request_is_pending', async () => {
+    let finishCreate: () => void = () => {}
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/admin/tokens', () => [])
+    registerEndpoint('/api/v1/admin/tokens', {
+      method: 'POST',
+      handler: async () => {
+        await new Promise<void>((resolve) => (finishCreate = resolve))
+        return { info, token: secret }
+      },
+    })
+    const wrapper = await mountSuspended(TokensPage, { route: '/tokens' })
+    mounted.push(wrapper)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('No tokens yet'))
+    wrapper.findAll('button').find((item) => item.text() === 'New token')?.trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+
+    fill('input[name="name"]', 'ci')
+    await nextTick()
+    await button('Create token')?.click()
+    await pause(10)
+
+    expect(button('Cancel')?.disabled).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await pause(50)
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(dialog().querySelector('input[name="name"]')).not.toBeNull()
+
+    finishCreate()
+    await vi.waitFor(() => expect(dialog().textContent).toContain(secret))
+  })
 })
