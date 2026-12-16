@@ -84,7 +84,14 @@ cargo install --path crates/mcp
 
 Both read the server URL and token from `CURATOR_URL` and `CURATOR_TOKEN`, or
 from `~/.config/curator/config.toml`. The `--url` and `--token` flags override
-both.
+both. Prefer the environment variable or the config file to `--token`: a value
+given as a flag is visible to other users in the process list (`ps`).
+
+`curator status --json` prints one object, `{"url", "me", "stats"}`, not a bare
+DTO. With `--json`, a command that only changes something prints nothing, such
+as `repo delete` or `crate delete-version`. The exceptions are `repo create`,
+`repo update` and `virtual order`, which print the resulting repo, and `login`,
+which still prints its one-line message.
 
 To use the MCP server from Claude Code, add a `.mcp.json` file to the project.
 Do not commit a real token; set it locally:
@@ -106,6 +113,11 @@ Do not commit a real token; set it locally:
 The MCP tools are read-only by default. Add `"--allow-writes"` to the server's
 `args` to register the write tools, such as `set_virtual_members` and
 `set_yank_override`. Without that flag they are not registered at all.
+
+The MCP server's token is an admin token. Every tool calls the admin API, and a
+read-scoped token cannot use it. So `--allow-writes` is the only write guard
+the MCP server has: the token itself can still change things through the API.
+Give the MCP server its own token, and revoke it when it is no longer needed.
 
 ## Public URL behind a TLS reverse proxy
 
