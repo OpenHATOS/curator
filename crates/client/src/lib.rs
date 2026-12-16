@@ -1,0 +1,482 @@
+//! Typed client for the curator admin API under `/api/v1/admin`, plus the
+//! login and session routes under `/api/v1/auth`.
+
+pub mod config;
+mod error;
+
+use std::fmt;
+
+use curator_core::api::{
+    AuditEntry, CrateDetail, CrateSummary, CreateRepo, CreateToken, CreatedToken, Login, Me, Page,
+    Repo, ResolveResult, SetMembers, Settings, Stats, TokenInfo, UpdateRepo, YankOverride,
+};
+use reqwest::{Method, RequestBuilder, Response, header};
+use serde::de::DeserializeOwned;
+use url::Url;
+
+pub use error::ClientError;
+use error::api_detail;
+
+/// Name of the session cookie the server sets at login.
+const SESSION_COOKIE: &str = "curator_session";
+
+/// A client for one curator server, authenticated by a token or a session
+/// cookie.
+pub struct Client {
+    http: reqwest::Client,
+    base: Url,
+    token: Option<String>,
+    cookie: Option<String>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("base", &self.base.as_str())
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("cookie", &self.cookie.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    /// A client that sends `Authorization: Bearer <token>` when a token is given.
+    #[must_use]
+    pub fn new(base: Url, token: Option<String>) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            base,
+            token,
+            cookie: None,
+        }
+    }
+
+    /// A client that sends the session cookie from [`login`].
+    #[must_use]
+    pub fn with_cookie(base: Url, cookie: String) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            base,
+            token: None,
+            cookie: Some(cookie),
+        }
+    }
+
+    /// The URL of `segments` under the server's base URL. Each segment is
+    /// percent-encoded, so a name cannot change the path.
+    fn endpoint(&self, segments: &[&str]) -> Url {
+        let mut url = self.base.clone();
+        if let Ok(mut parts) = url.path_segments_mut() {
+            parts.pop_if_empty().extend(segments);
+        }
+        url
+    }
+
+    fn request(&self, method: Method, segments: &[&str]) -> RequestBuilder {
+        let mut builder = self.http.request(method, self.endpoint(segments));
+        if let Some(token) = &self.token {
+            builder = builder.bearer_auth(token);
+        }
+        if let Some(cookie) = &self.cookie {
+            builder = builder.header(header::COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        builder
+    }
+
+    /// Sends a request and checks the status. A transport failure of any kind
+    /// is `Unreachable`.
+    async fn execute(&self, request: RequestBuilder) -> Result<Response, ClientError> {
+        let response = request
+            .send()
+            .await
+            .map_err(|source| self.unreachable(source))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        Err(match status.as_u16() {
+            401 => ClientError::Unauthorized,
+            403 => ClientError::Forbidden,
+            code => {
+                let body = response
+                    .text()
+                    .await
+                    .map_err(|source| self.unreachable(source))?;
+                ClientError::Api {
+                    status: code,
+                    detail: api_detail(code, &body),
+                }
+            }
+        })
+    }
+
+    async fn json<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ClientError> {
+        let response = self.execute(request).await?;
+        let text = response
+            .text()
+            .await
+            .map_err(|source| self.unreachable(source))?;
+        serde_json::from_str(&text).map_err(|err| ClientError::Decode(err.to_string()))
+    }
+
+    async fn no_content(&self, request: RequestBuilder) -> Result<(), ClientError> {
+        self.execute(request).await.map(drop)
+    }
+
+    fn unreachable(&self, source: reqwest::Error) -> ClientError {
+        ClientError::Unreachable {
+            url: self.base.to_string(),
+            source,
+        }
+    }
+
+    /// `GET /api/v1/admin/repos`: every repo, by name.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; see the variants for what each means.
+    pub async fn list_repos(&self) -> Result<Vec<Repo>, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "admin", "repos"]))
+            .await
+    }
+
+    /// `GET /api/v1/admin/repos/{name}`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; a missing repo is `Api` with status 404.
+    pub async fn get_repo(&self, name: &str) -> Result<Repo, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "admin", "repos", name]))
+            .await
+    }
+
+    /// `POST /api/v1/admin/repos`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; a duplicate name is `Api` with status 409.
+    pub async fn create_repo(&self, body: &CreateRepo) -> Result<Repo, ClientError> {
+        self.json(
+            self.request(Method::POST, &["api", "v1", "admin", "repos"])
+                .json(body),
+        )
+        .await
+    }
+
+    /// `PATCH /api/v1/admin/repos/{name}`: change a repo's settings.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn update_repo(&self, name: &str, body: &UpdateRepo) -> Result<Repo, ClientError> {
+        self.json(
+            self.request(Method::PATCH, &["api", "v1", "admin", "repos", name])
+                .json(body),
+        )
+        .await
+    }
+
+    /// `DELETE /api/v1/admin/repos/{name}`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn delete_repo(&self, name: &str) -> Result<(), ClientError> {
+        self.no_content(self.request(Method::DELETE, &["api", "v1", "admin", "repos", name]))
+            .await
+    }
+
+    /// `PUT /api/v1/admin/repos/{name}/members`: replaces a virtual repo's
+    /// ordered member list.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; an unknown or invalid member is `Api` with status 400.
+    pub async fn set_members(&self, name: &str, members: &[String]) -> Result<Repo, ClientError> {
+        let body = SetMembers {
+            members: members.to_vec(),
+        };
+        self.json(
+            self.request(
+                Method::PUT,
+                &["api", "v1", "admin", "repos", name, "members"],
+            )
+            .json(&body),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/admin/crates`: crate names across repos.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn search_crates(
+        &self,
+        q: Option<&str>,
+        repo: Option<&str>,
+        page: Option<u32>,
+        per_page: Option<u32>,
+    ) -> Result<Page<CrateSummary>, ClientError> {
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(q) = q {
+            query.push(("q", q.to_owned()));
+        }
+        if let Some(repo) = repo {
+            query.push(("repo", repo.to_owned()));
+        }
+        push_page(&mut query, page, per_page);
+        self.json(
+            self.request(Method::GET, &["api", "v1", "admin", "crates"])
+                .query(&query),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/admin/repos/{repo}/crates/{name}`: one crate and its versions.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; an unknown crate is `Api` with status 404.
+    pub async fn crate_detail(&self, repo: &str, name: &str) -> Result<CrateDetail, ClientError> {
+        self.json(self.request(
+            Method::GET,
+            &["api", "v1", "admin", "repos", repo, "crates", name],
+        ))
+        .await
+    }
+
+    /// `PUT .../versions/{vers}/yank-override`. `None` clears the override.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn set_yank_override(
+        &self,
+        repo: &str,
+        name: &str,
+        vers: &str,
+        yanked: Option<bool>,
+    ) -> Result<(), ClientError> {
+        let body = YankOverride { yanked };
+        self.no_content(
+            self.request(
+                Method::PUT,
+                &[
+                    "api",
+                    "v1",
+                    "admin",
+                    "repos",
+                    repo,
+                    "crates",
+                    name,
+                    "versions",
+                    vers,
+                    "yank-override",
+                ],
+            )
+            .json(&body),
+        )
+        .await
+    }
+
+    /// `DELETE .../crates/{name}/versions/{vers}`: deletes one version of a
+    /// local crate. Blobs stay on disk.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn delete_version(
+        &self,
+        repo: &str,
+        name: &str,
+        vers: &str,
+    ) -> Result<(), ClientError> {
+        self.no_content(self.request(
+            Method::DELETE,
+            &[
+                "api", "v1", "admin", "repos", repo, "crates", name, "versions", vers,
+            ],
+        ))
+        .await
+    }
+
+    /// `DELETE .../crates/{name}`: releases a crate name from a local repo,
+    /// deleting all of its versions.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn release_name(&self, repo: &str, name: &str) -> Result<(), ClientError> {
+        self.no_content(self.request(
+            Method::DELETE,
+            &["api", "v1", "admin", "repos", repo, "crates", name],
+        ))
+        .await
+    }
+
+    /// `GET /api/v1/admin/resolve/{virtual}/{crate}`: what each member of a
+    /// virtual repo reports for a crate name.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn resolve(
+        &self,
+        virtual_repo: &str,
+        name: &str,
+    ) -> Result<ResolveResult, ClientError> {
+        self.json(self.request(
+            Method::GET,
+            &["api", "v1", "admin", "resolve", virtual_repo, name],
+        ))
+        .await
+    }
+
+    /// `GET /api/v1/admin/tokens`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn list_tokens(&self) -> Result<Vec<TokenInfo>, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "admin", "tokens"]))
+            .await
+    }
+
+    /// `POST /api/v1/admin/tokens`. The secret is in the result and is not
+    /// returned again.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn create_token(&self, body: &CreateToken) -> Result<CreatedToken, ClientError> {
+        self.json(
+            self.request(Method::POST, &["api", "v1", "admin", "tokens"])
+                .json(body),
+        )
+        .await
+    }
+
+    /// `DELETE /api/v1/admin/tokens/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn revoke_token(&self, id: i64) -> Result<(), ClientError> {
+        let id = id.to_string();
+        self.no_content(self.request(Method::DELETE, &["api", "v1", "admin", "tokens", &id]))
+            .await
+    }
+
+    /// `GET /api/v1/admin/settings`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn get_settings(&self) -> Result<Settings, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "admin", "settings"]))
+            .await
+    }
+
+    /// `PUT /api/v1/admin/settings`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; an invalid `public_url` is `Api` with status 400.
+    pub async fn put_settings(&self, body: &Settings) -> Result<Settings, ClientError> {
+        self.json(
+            self.request(Method::PUT, &["api", "v1", "admin", "settings"])
+                .json(body),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/admin/stats`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn stats(&self) -> Result<Stats, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "admin", "stats"]))
+            .await
+    }
+
+    /// `GET /api/v1/admin/audit`, newest first. `action` keeps one action only.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn audit(
+        &self,
+        page: Option<u32>,
+        per_page: Option<u32>,
+        action: Option<&str>,
+    ) -> Result<Page<AuditEntry>, ClientError> {
+        let mut query: Vec<(&str, String)> = Vec::new();
+        push_page(&mut query, page, per_page);
+        if let Some(action) = action {
+            query.push(("action", action.to_owned()));
+        }
+        self.json(
+            self.request(Method::GET, &["api", "v1", "admin", "audit"])
+                .query(&query),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/auth/me`: the signed-in user for this token or cookie.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; no credentials is `Unauthorized`.
+    pub async fn me(&self) -> Result<Me, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "auth", "me"]))
+            .await
+    }
+}
+
+fn push_page(query: &mut Vec<(&str, String)>, page: Option<u32>, per_page: Option<u32>) {
+    if let Some(page) = page {
+        query.push(("page", page.to_string()));
+    }
+    if let Some(per_page) = per_page {
+        query.push(("per_page", per_page.to_string()));
+    }
+}
+
+/// Signs in with a username and password and returns the session cookie value.
+/// Pass it to [`Client::with_cookie`].
+///
+/// # Errors
+///
+/// `Unauthorized` for a wrong username or password. `Decode` if the server
+/// does not set the session cookie.
+pub async fn login(base: Url, username: &str, password: &str) -> Result<String, ClientError> {
+    let client = Client::new(base, None);
+    let body = Login {
+        username: username.to_owned(),
+        password: password.to_owned(),
+    };
+    let response = client
+        .execute(
+            client
+                .request(Method::POST, &["api", "v1", "auth", "login"])
+                .json(&body),
+        )
+        .await?;
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|value| {
+            value
+                .split(';')
+                .next()?
+                .trim()
+                .strip_prefix("curator_session=")
+                .filter(|cookie| !cookie.is_empty())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| ClientError::Decode("login response has no session cookie".into()))
+}

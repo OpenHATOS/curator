@@ -14,6 +14,12 @@ pub mod settings;
 pub mod state;
 pub mod static_ui;
 
+// Test-support helpers. Panicking on a broken fixture is the intended failure
+// mode, so the `# Panics` sections clippy asks for would only add noise.
+#[cfg(feature = "testing")]
+#[allow(clippy::missing_panics_doc, clippy::must_use_candidate)]
+pub mod testing;
+
 use axum::{
     Router,
     extract::{DefaultBodyLimit, State},

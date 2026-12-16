@@ -1,0 +1,296 @@
+//! Where the server is and which token to send.
+//!
+//! Precedence, highest first: command-line flags, the `CURATOR_URL` and
+//! `CURATOR_TOKEN` environment variables, then `config.toml` in the user's
+//! config directory. Each value is taken from the first source that sets it.
+
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, bail};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+const URL_VAR: &str = "CURATOR_URL";
+const TOKEN_VAR: &str = "CURATOR_TOKEN";
+
+/// The keys of `config.toml`. Unknown keys are ignored.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct FileConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+}
+
+/// Where `config.toml` lives, or `None` if the platform has no home directory.
+#[must_use]
+pub fn config_path() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "curator").map(|dirs| dirs.config_dir().join("config.toml"))
+}
+
+/// The server URL and token to use. The token is `None` when no source sets one.
+///
+/// # Errors
+///
+/// Fails if no source sets a URL, if the URL does not parse, or if the config
+/// file exists but is not valid TOML.
+pub fn load(
+    url_flag: Option<&str>,
+    token_flag: Option<&str>,
+) -> anyhow::Result<(Url, Option<String>)> {
+    resolve(
+        url_flag,
+        token_flag,
+        |key| std::env::var(key).ok(),
+        config_path().as_deref(),
+    )
+}
+
+/// Writes the URL and token (if any) to the config file, creating it with mode
+/// 0600 on Unix. Returns the path written.
+///
+/// # Errors
+///
+/// Fails if there is no home directory or the file cannot be written.
+pub fn save(url: &Url, token: Option<&str>) -> anyhow::Result<PathBuf> {
+    let path = config_path().context("no home directory, so no config file location")?;
+    save_to(&path, url, token)?;
+    Ok(path)
+}
+
+fn resolve(
+    url_flag: Option<&str>,
+    token_flag: Option<&str>,
+    env: impl Fn(&str) -> Option<String>,
+    file: Option<&Path>,
+) -> anyhow::Result<(Url, Option<String>)> {
+    let from_flag_or_env = |flag: Option<&str>, var: &str| {
+        flag.map(str::to_owned)
+            .or_else(|| env(var))
+            .filter(|value| !value.is_empty())
+    };
+    let mut url = from_flag_or_env(url_flag, URL_VAR);
+    let mut token = from_flag_or_env(token_flag, TOKEN_VAR);
+
+    // Read the file only when a value is still missing, so a broken file does
+    // not block a command that gets everything from flags or the environment.
+    if url.is_none() || token.is_none() {
+        let stored = match file {
+            Some(path) => read_file(path)?,
+            None => FileConfig::default(),
+        };
+        url = url.or(stored.url).filter(|value| !value.is_empty());
+        token = token.or(stored.token).filter(|value| !value.is_empty());
+    }
+
+    let Some(url) = url else {
+        bail!("no curator server URL: pass --url, set CURATOR_URL, or run `curator login`");
+    };
+    let url = Url::parse(&url).with_context(|| format!("invalid curator URL {url:?}"))?;
+    Ok((url, token))
+}
+
+/// Reads the config file. A missing file is an empty config.
+fn read_file(path: &Path) -> anyhow::Result<FileConfig> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            toml::from_str(&text).with_context(|| format!("invalid config file {}", path.display()))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(FileConfig::default()),
+        Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+fn save_to(path: &Path, url: &Url, token: Option<&str>) -> anyhow::Result<()> {
+    let file = FileConfig {
+        url: Some(url.to_string()),
+        token: token.map(str::to_owned),
+    };
+    let text = toml::to_string(&file).context("cannot encode the config file")?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    write_private(path, text.as_bytes())
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(())
+}
+
+/// Writes a file that only its owner can read. The mode is set on the open
+/// file as well, so a file that already existed is tightened too.
+#[cfg(unix)]
+fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    use std::{
+        fs::OpenOptions,
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    };
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents)
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    fs::write(path, contents)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    fn write_config(dir: &Path, text: &str) -> PathBuf {
+        let path = dir.join("config.toml");
+        fs::write(&path, text).expect("write config");
+        path
+    }
+
+    #[test]
+    fn flags_beat_environment_beats_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = write_config(
+            dir.path(),
+            "url = \"http://file.example\"\ntoken = \"file-token\"\n",
+        );
+        let env = env_of(&[
+            ("CURATOR_URL", "http://env.example"),
+            ("CURATOR_TOKEN", "env-token"),
+        ]);
+
+        let (url, token) = resolve(
+            Some("http://flag.example"),
+            Some("flag-token"),
+            &env,
+            Some(file.as_path()),
+        )
+        .expect("resolve");
+        assert_eq!(url.as_str(), "http://flag.example/");
+        assert_eq!(token.as_deref(), Some("flag-token"));
+
+        let (url, token) = resolve(None, None, &env, Some(file.as_path())).expect("resolve");
+        assert_eq!(url.as_str(), "http://env.example/");
+        assert_eq!(token.as_deref(), Some("env-token"));
+
+        let (url, token) = resolve(None, None, env_of(&[]), Some(file.as_path())).expect("resolve");
+        assert_eq!(url.as_str(), "http://file.example/");
+        assert_eq!(token.as_deref(), Some("file-token"));
+    }
+
+    #[test]
+    fn each_value_resolves_from_its_own_source() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = write_config(dir.path(), "url = \"http://file.example\"\n");
+        let env = env_of(&[("CURATOR_TOKEN", "env-token")]);
+
+        let (url, token) = resolve(None, None, &env, Some(file.as_path())).expect("resolve");
+
+        assert_eq!(url.as_str(), "http://file.example/");
+        assert_eq!(token.as_deref(), Some("env-token"));
+    }
+
+    #[test]
+    fn missing_token_is_none() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = write_config(dir.path(), "url = \"http://file.example\"\n");
+
+        let (_, token) = resolve(None, None, env_of(&[]), Some(file.as_path())).expect("resolve");
+
+        assert_eq!(token, None);
+    }
+
+    #[test]
+    fn missing_url_everywhere_is_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let absent = dir.path().join("absent.toml");
+
+        let err = resolve(None, Some("token"), env_of(&[]), Some(absent.as_path()))
+            .expect_err("no URL anywhere");
+
+        assert!(err.to_string().contains("no curator server URL"), "{err}");
+    }
+
+    #[test]
+    fn empty_environment_value_counts_as_unset() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = write_config(dir.path(), "url = \"http://file.example\"\n");
+        let env = env_of(&[("CURATOR_URL", "")]);
+
+        let (url, _) = resolve(None, None, env, Some(file.as_path())).expect("resolve");
+
+        assert_eq!(url.as_str(), "http://file.example/");
+    }
+
+    #[test]
+    fn file_is_not_read_when_flags_and_environment_cover_everything() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let broken = write_config(dir.path(), "this is not = = toml");
+
+        let (url, token) = resolve(
+            Some("http://flag.example"),
+            Some("flag-token"),
+            env_of(&[]),
+            Some(broken.as_path()),
+        )
+        .expect("resolve without reading the file");
+
+        assert_eq!(url.as_str(), "http://flag.example/");
+        assert_eq!(token.as_deref(), Some("flag-token"));
+    }
+
+    #[test]
+    fn save_then_load_round_trips_with_private_mode() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("nested").join("config.toml");
+        let url = Url::parse("https://curator.example/").expect("url");
+
+        save_to(&path, &url, Some("secret-token")).expect("save");
+        let (loaded_url, token) =
+            resolve(None, None, env_of(&[]), Some(path.as_path())).expect("load");
+        assert_eq!(loaded_url, url);
+        assert_eq!(token.as_deref(), Some("secret-token"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn save_without_token_omits_the_key() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.toml");
+        let url = Url::parse("http://127.0.0.1:8080/").expect("url");
+
+        save_to(&path, &url, None).expect("save");
+
+        let text = fs::read_to_string(&path).expect("read back");
+        assert!(!text.contains("token"), "{text}");
+    }
+
+    #[test]
+    fn config_path_is_named_for_curator() {
+        let path = config_path().expect("a home directory in tests");
+        assert!(path.ends_with("curator/config.toml"), "{}", path.display());
+    }
+}
