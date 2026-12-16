@@ -34,6 +34,9 @@ pub enum Answer<T> {
     /// GitHub could not be asked (network error, timeout, 5xx, rate limit).
     /// The reason is safe to log.
     Unreachable(String),
+    /// A REST call answered 401: the access token was rejected. This is not
+    /// yet lost access. The caller refreshes once and classifies again.
+    Unauthorized(String),
 }
 
 impl<T> Answer<T> {
@@ -42,6 +45,7 @@ impl<T> Answer<T> {
             Self::Ok(value) => next(value),
             Self::Lost(reason) => Answer::Lost(reason),
             Self::Unreachable(reason) => Answer::Unreachable(reason),
+            Self::Unauthorized(reason) => Answer::Unauthorized(reason),
         }
     }
 }
@@ -231,7 +235,14 @@ impl Client {
                 );
                 return Answer::Unreachable("GitHub rejected the App client credentials".into());
             }
-            return Answer::Lost(format!("GitHub refused the token request: {error}"));
+            // Keep only the code's [a-z_] letters, at most 64 of them. A
+            // remote string must not reach the reason unchecked.
+            let code: String = error
+                .chars()
+                .filter(|c| c.is_ascii_lowercase() || *c == '_')
+                .take(64)
+                .collect();
+            return Answer::Lost(format!("GitHub refused the token request: {code}"));
         }
         if !status.is_success() {
             return Answer::Unreachable(format!("GitHub token endpoint returned {status}"));
@@ -322,8 +333,8 @@ fn rest_failure<T>(status: StatusCode, headers: &HeaderMap) -> Answer<T> {
         }
         StatusCode::TOO_MANY_REQUESTS => Answer::Unreachable("GitHub rate limit reached".into()),
         StatusCode::FORBIDDEN => Answer::Lost("GitHub refused access (403)".into()),
-        StatusCode::UNAUTHORIZED => Answer::Lost("GitHub rejected the access token".into()),
-        StatusCode::NOT_FOUND => Answer::Lost("GitHub returned 404 for the membership".into()),
+        StatusCode::UNAUTHORIZED => Answer::Unauthorized("GitHub rejected the access token".into()),
+        StatusCode::NOT_FOUND => Answer::Lost("GitHub returned 404 (not found)".into()),
         status => Answer::Unreachable(format!("GitHub returned {status}")),
     }
 }
@@ -435,6 +446,34 @@ mod tests {
         let (server, client) = setup().await;
         let answer = membership_with(&server, &client, ResponseTemplate::new(404)).await;
         assert!(matches!(answer, Answer::Lost(_)), "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn membership_401_is_unauthorized() {
+        let (server, client) = setup().await;
+        let answer = membership_with(&server, &client, ResponseTemplate::new(401)).await;
+        assert!(matches!(answer, Answer::Unauthorized(_)), "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn token_error_code_is_sanitised() {
+        let (server, client) = setup().await;
+        Mock::given(method("POST"))
+            .and(path("/login/oauth/access_token"))
+            .respond_with(token_reply(json!({
+                "error": "Bad_Code 123 ghr_ECHOED and a very long tail ................................................................"
+            })))
+            .mount(&server)
+            .await;
+        let Answer::Lost(reason) = client.refresh("ghr_old").await else {
+            panic!("expected lost");
+        };
+        let code = reason.rsplit(": ").next().expect("reason has a code");
+        assert!(code.len() <= 64, "{reason}");
+        assert!(
+            code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{reason}"
+        );
     }
 
     #[tokio::test]
