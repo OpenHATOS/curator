@@ -77,10 +77,7 @@ struct VersionRow {
 pub async fn index(state: &AppState, repo: &RepoRow, name_lower: &str) -> Result<IndexAnswer> {
     let settings = repo.remote_settings();
     let Ok(index_url) = Url::parse(&settings.upstream_index_url) else {
-        return Ok(IndexAnswer::Unavailable(format!(
-            "invalid upstream index url {:?}",
-            settings.upstream_index_url
-        )));
+        return Ok(IndexAnswer::Unavailable("invalid upstream index url".into()));
     };
 
     let prior = load_state(&state.pool, repo.id, name_lower).await?;
@@ -560,10 +557,7 @@ async fn serve_stored(state: &AppState, row: &VersionRow) -> Result<Option<Downl
 async fn fetch_blob(state: &AppState, repo: &RepoRow, row: &VersionRow) -> Result<Download> {
     let settings = repo.remote_settings();
     let Ok(index_url) = Url::parse(&settings.upstream_index_url) else {
-        return Ok(Download::Unavailable(format!(
-            "invalid upstream index url {:?}",
-            settings.upstream_index_url
-        )));
+        return Ok(Download::Unavailable("invalid upstream index url".into()));
     };
     let template = match state.upstream.dl_template(&index_url).await {
         Ok(template) => template,

@@ -10,15 +10,18 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use curator_core::api::{CreateRepo, Repo, RepoKind, SetMembers, UpdateRepo};
+use curator_core::{
+    api::{CreateRepo, Repo, RepoKind, SetMembers, UpdateRepo},
+    scope::Scope,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use url::Url;
 
-use super::{admin_actor, internal, is_unique_violation, reader, repo_by_name};
+use super::{admin_actor, internal, is_unique_violation, repo_by_name};
 use crate::{
     audit,
-    auth::MaybePrincipal,
+    auth::{MaybePrincipal, require},
     error::AppError,
     repos::model::{self, RepoRow, default_remote_settings, kind_str, virtual_settings_json},
     state::AppState,
@@ -46,9 +49,70 @@ fn check_upstream_url(text: &str) -> Result<(), AppError> {
     }
 }
 
-/// The admin view of a repo row. Members come in precedence order and are
-/// only listed for virtual repos.
-async fn repo_view(pool: &PgPool, row: &RepoRow) -> Result<Repo, AppError> {
+/// Strips username and password from an HTTP(S) URL. Non-HTTP or unparsable
+/// values are hidden entirely so a credential in a legacy row cannot leak.
+fn redact_url_userinfo(raw: &str) -> String {
+    match Url::parse(raw) {
+        Ok(mut url) if matches!(url.scheme(), "http" | "https") => {
+            if !url.username().is_empty() || url.password().is_some() {
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+            }
+            url.to_string()
+        }
+        _ => "<redacted>".to_owned(),
+    }
+}
+
+/// Removes HTTP(S) userinfo from any URL embedded in diagnostic text (such as
+/// pre-existing stored reqwest errors).
+pub(crate) fn scrub_url_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = find_http_scheme(rest) {
+        out.push_str(&rest[..pos]);
+        let after_scheme = &rest[pos..];
+        let end = after_scheme
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '>' | ']' | ','))
+            .unwrap_or(after_scheme.len());
+        let token = &after_scheme[..end];
+        if let Ok(url) = Url::parse(token)
+            && (!url.username().is_empty() || url.password().is_some())
+        {
+            out.push_str(&redact_url_userinfo(token));
+        } else if let Some(scheme_end) = token.find("://") {
+            let authority_and_path = &token[scheme_end + 3..];
+            let authority_end = authority_and_path
+                .find(['/', '?', '#'])
+                .unwrap_or(authority_and_path.len());
+            if let Some(at) = authority_and_path[..authority_end].rfind('@') {
+                out.push_str(&token[..scheme_end + 3]);
+                out.push_str(&authority_and_path[at + 1..]);
+            } else {
+                out.push_str(token);
+            }
+        } else {
+            out.push_str(token);
+        }
+        rest = &after_scheme[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_http_scheme(text: &str) -> Option<usize> {
+    let http = text.find("http://");
+    let https = text.find("https://");
+    match (http, https) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The API view of a repo row. Members come in precedence order and are
+/// only listed for virtual repos. Non-admin readers get credential-bearing
+/// upstream URL userinfo stripped.
+async fn repo_view(pool: &PgPool, row: &RepoRow, redact_upstream: bool) -> Result<Repo, AppError> {
     let members = if row.kind == RepoKind::Virtual {
         model::members(pool, row.id)
             .await
@@ -59,10 +123,17 @@ async fn repo_view(pool: &PgPool, row: &RepoRow) -> Result<Repo, AppError> {
     } else {
         Vec::new()
     };
+    let remote = (row.kind == RepoKind::Remote).then(|| {
+        let mut settings = row.remote_settings();
+        if redact_upstream {
+            settings.upstream_index_url = redact_url_userinfo(&settings.upstream_index_url);
+        }
+        settings
+    });
     Ok(Repo {
         name: row.name.clone(),
         kind: row.kind,
-        remote: (row.kind == RepoKind::Remote).then(|| row.remote_settings()),
+        remote,
         virtual_: (row.kind == RepoKind::Virtual).then(|| row.virtual_settings()),
         members,
         created_at: row.created_at,
@@ -147,11 +218,12 @@ pub async fn list_repos(
     State(state): State<AppState>,
     principal: MaybePrincipal,
 ) -> Result<Json<Vec<Repo>>, AppError> {
-    reader(&principal)?;
+    let caller = require(&principal.0, Scope::Read)?;
+    let redact = !Scope::satisfies(&caller.scopes, Scope::Admin);
     let rows = model::list_repos(&state.pool).await.map_err(internal)?;
     let mut repos = Vec::with_capacity(rows.len());
     for row in &rows {
-        repos.push(repo_view(&state.pool, row).await?);
+        repos.push(repo_view(&state.pool, row, redact).await?);
     }
     Ok(Json(repos))
 }
@@ -201,7 +273,7 @@ pub async fn create_repo(
     .map_err(internal)?;
     Ok((
         StatusCode::CREATED,
-        Json(repo_view(&state.pool, &row).await?),
+        Json(repo_view(&state.pool, &row, false).await?),
     ))
 }
 
@@ -221,9 +293,10 @@ pub async fn show_repo(
     principal: MaybePrincipal,
     Path(name): Path<String>,
 ) -> Result<Json<Repo>, AppError> {
-    reader(&principal)?;
+    let caller = require(&principal.0, Scope::Read)?;
+    let redact = !Scope::satisfies(&caller.scopes, Scope::Admin);
     let row = repo_by_name(&state, &name).await?;
-    Ok(Json(repo_view(&state.pool, &row).await?))
+    Ok(Json(repo_view(&state.pool, &row, redact).await?))
 }
 
 /// `PATCH /api/v1/admin/repos/{name}`: replace the settings of the repo's kind.
@@ -300,7 +373,7 @@ pub async fn update_repo(
     .await
     .map_err(internal)?;
     let row = repo_by_name(&state, &name).await?;
-    Ok(Json(repo_view(&state.pool, &row).await?))
+    Ok(Json(repo_view(&state.pool, &row, false).await?))
 }
 
 /// `DELETE /api/v1/admin/repos/{name}`: delete a repo and its crate rows.
@@ -437,5 +510,5 @@ pub async fn set_members(
     tx.commit().await.map_err(internal)?;
 
     let row = repo_by_name(&state, &name).await?;
-    Ok(Json(repo_view(&state.pool, &row).await?))
+    Ok(Json(repo_view(&state.pool, &row, false).await?))
 }

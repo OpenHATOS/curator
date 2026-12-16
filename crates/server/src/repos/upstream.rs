@@ -35,7 +35,7 @@ impl UpstreamError {
 
 impl From<reqwest::Error> for UpstreamError {
     fn from(err: reqwest::Error) -> Self {
-        Self(err.to_string())
+        Self(err.without_url().to_string())
     }
 }
 
@@ -183,7 +183,9 @@ impl Upstream {
                 let body = response
                     .bytes_stream()
                     .map(|chunk| {
-                        chunk.map_err(|err| io::Error::other(UpstreamBodyError(err.to_string())))
+                        chunk.map_err(|err| {
+                            io::Error::other(UpstreamBodyError(err.without_url().to_string()))
+                        })
                     })
                     .boxed();
                 Ok(Some(body))

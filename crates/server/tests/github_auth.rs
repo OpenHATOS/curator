@@ -942,3 +942,122 @@ async fn callback_denial_revokes_existing_user_access(pool: PgPool) {
         .unwrap();
     assert_eq!(role, "none");
 }
+
+#[sqlx::test]
+async fn member_reads_remote_repo_and_stats_without_upstream_userinfo(pool: PgPool) {
+    let app = spawn_with_github(pool.clone(), "acme").await;
+    // Closed local port so index fetch fails with a reqwest transport error.
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let secret_url = format!("http://bot:supersecret@127.0.0.1:{closed_port}/index/");
+
+    let (_, owner_cookie) = insert_github_user(&app, "octo", Role::Owner).await;
+    let (member_id, member_cookie) = insert_github_user(&app, "mona", Role::Member).await;
+    let (_, read_token) = tokens::create(&pool, Some(member_id), "ci", &[Scope::Read], None)
+        .await
+        .expect("token");
+
+    let (status, _) = send_as(
+        &app,
+        &owner_cookie,
+        Method::POST,
+        "/api/v1/admin/repos",
+        Some(json!({
+            "name": "corp",
+            "kind": "remote",
+            "remote": {
+                "upstream_index_url": secret_url,
+                "metadata_ttl_secs": 600,
+                "negative_ttl_secs": 300,
+                "mirror_upstream_yanks": true
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Trigger an upstream fetch error that gets recorded into remote_index_state.
+    let fetch = reqwest::Client::new()
+        .get(format!("{}/r/corp/index/se/rd/serde", app.base))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fetch.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Also simulate a legacy error row stored before the fix.
+    let (status, _) = send_as(
+        &app,
+        &owner_cookie,
+        Method::POST,
+        "/api/v1/admin/repos",
+        Some(json!({
+            "name": "legacy-corp",
+            "kind": "remote",
+            "remote": {
+                "upstream_index_url": "https://user:legacysecret@upstream.example/index/",
+                "metadata_ttl_secs": 600,
+                "negative_ttl_secs": 300,
+                "mirror_upstream_yanks": true
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let legacy_id: i64 = sqlx::query_scalar("SELECT id FROM repositories WHERE name = 'legacy-corp'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO remote_index_state (repo_id, name_lower, last_checked_at, status, last_error) \
+         VALUES ($1, 'serde', now(), 'error', \
+         'error sending request for url (https://user:legacysecret@upstream.example/index/se/rd/serde): connection refused')",
+    )
+    .bind(legacy_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Check both a member session and a read token on list, show, and stats.
+    let client = reqwest::Client::new();
+    for auth in ["cookie", "token"] {
+        let get = |path: &str| {
+            let req = client.get(format!("{}{path}", app.base));
+            if auth == "cookie" {
+                req.header(header::COOKIE, format!("curator_session={member_cookie}"))
+            } else {
+                req.bearer_auth(&read_token)
+            }
+        };
+
+        let list: Value = get("/api/v1/admin/repos").send().await.unwrap().json().await.unwrap();
+        let list_text = list.to_string();
+        assert!(!list_text.contains("supersecret"), "{auth} list leaked secret: {list_text}");
+        assert!(!list_text.contains("legacysecret"), "{auth} list leaked legacy secret: {list_text}");
+        let corp = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "corp")
+            .expect("corp in list");
+        assert_eq!(
+            corp["remote"]["upstream_index_url"],
+            format!("http://127.0.0.1:{closed_port}/index/")
+        );
+
+        let show: Value = get("/api/v1/admin/repos/corp").send().await.unwrap().json().await.unwrap();
+        assert_eq!(
+            show["remote"]["upstream_index_url"],
+            format!("http://127.0.0.1:{closed_port}/index/")
+        );
+
+        let stats: Value = get("/api/v1/admin/stats").send().await.unwrap().json().await.unwrap();
+        let stats_text = stats.to_string();
+        assert!(!stats_text.contains("supersecret"), "{auth} stats leaked secret: {stats_text}");
+        assert!(!stats_text.contains("legacysecret"), "{auth} stats leaked legacy secret: {stats_text}");
+        assert!(!stats_text.contains("bot:"), "{auth} stats leaked username: {stats_text}");
+    }
+}

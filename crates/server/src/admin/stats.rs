@@ -73,7 +73,7 @@ async fn upstreams(pool: &PgPool) -> Result<Vec<UpstreamHealth>, AppError> {
             |(repo, status, last_error, last_checked_at)| UpstreamHealth {
                 repo,
                 ok: status.as_deref() != Some("error"),
-                last_error,
+                last_error: last_error.map(|err| super::repos::scrub_url_credentials(&err)),
                 last_checked_at,
             },
         )
