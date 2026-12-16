@@ -1,0 +1,31 @@
+// Friendly aliases for the schemas generated into api.d.ts (run `npm run gen:api`).
+// Import these instead of writing field names by hand.
+import type { components } from './api'
+
+type Schemas = components['schemas']
+
+export type AuditEntry = Schemas['AuditEntry']
+export type CrateDetail = Schemas['CrateDetail']
+export type CrateSummary = Schemas['CrateSummary']
+export type CrateVersion = Schemas['CrateVersion']
+export type CreateRepo = Schemas['CreateRepo']
+export type CreateToken = Schemas['CreateToken']
+export type CreatedToken = Schemas['CreatedToken']
+export type Login = Schemas['Login']
+export type Me = Schemas['Me']
+export type MemberResolution = Schemas['MemberResolution']
+export type PageAuditEntry = Schemas['Page_AuditEntry']
+export type PageCrateSummary = Schemas['Page_CrateSummary']
+export type RemoteSettings = Schemas['RemoteSettings']
+export type Repo = Schemas['Repo']
+export type RepoKind = Schemas['RepoKind']
+export type ResolveResult = Schemas['ResolveResult']
+export type Scope = Schemas['Scope']
+export type SetMembers = Schemas['SetMembers']
+export type Settings = Schemas['Settings']
+export type Stats = Schemas['Stats']
+export type TokenInfo = Schemas['TokenInfo']
+export type UpdateRepo = Schemas['UpdateRepo']
+export type UpstreamHealth = Schemas['UpstreamHealth']
+export type VirtualSettings = Schemas['VirtualSettings']
+export type YankOverride = Schemas['YankOverride']

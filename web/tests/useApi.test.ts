@@ -1,0 +1,35 @@
+import { describe, it, expect, vi } from 'vitest'
+import { registerEndpoint, mockNuxtImport } from '@nuxt/test-utils/runtime'
+import { setResponseStatus } from 'h3'
+import { ApiError, useApi } from '~/composables/useApi'
+
+const { navigateTo } = vi.hoisted(() => ({ navigateTo: vi.fn() }))
+mockNuxtImport('navigateTo', () => navigateTo)
+
+describe('useApi', () => {
+  it('redirects_to_login_on_401', async () => {
+    registerEndpoint('/api/v1/admin/repos', (event) => {
+      setResponseStatus(event, 401)
+      return { errors: [{ detail: 'Unauthorized' }] }
+    })
+
+    const api = useApi()
+    await expect(api.get('/api/v1/admin/repos')).rejects.toMatchObject({ status: 401 })
+
+    const next = encodeURIComponent(useRoute().fullPath)
+    expect(navigateTo).toHaveBeenCalledWith(`/login?next=${next}`)
+  })
+
+  it('api_error_detail', async () => {
+    registerEndpoint('/api/v1/admin/conflict', (event) => {
+      setResponseStatus(event, 409)
+      return { errors: [{ detail: 'x' }] }
+    })
+
+    const error = await useApi()
+      .post('/api/v1/admin/conflict', {})
+      .catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 409, detail: 'x' })
+  })
+})

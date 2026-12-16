@@ -30,3 +30,4 @@ web/node_modules
 web/.output
 web/.nuxt
 web/dist
+web/.data

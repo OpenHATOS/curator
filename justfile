@@ -21,3 +21,15 @@ e2e:
 
 image:
     podman build -t curator:dev .
+
+web:
+    cd web && npm run dev
+
+build-ui:
+    cd web && npm ci && npm run generate
+
+gen-api:
+    cd web && npm run gen:api
+
+web-test:
+    cd web && npm test
