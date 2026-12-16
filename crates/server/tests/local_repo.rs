@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
-use common::{crate_bytes, get_index, publish, raw_publish, spawn, spawn_with};
+use common::{
+    TestApp, crate_bytes, get_index, publish, publish_body, raw_publish, spawn, spawn_with,
+};
 
 const NO_DEPS: &str = "[]";
 
@@ -19,7 +21,7 @@ fn first_line(index: &str) -> Value {
 }
 
 async fn download(
-    app: &common::TestApp,
+    app: &TestApp,
     repo: &str,
     name: &str,
     vers: &str,
@@ -330,4 +332,59 @@ async fn anonymous_read_when_setting_disabled(pool: PgPool) {
     let (status, index) = get_index(&app, "private", "demo", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(first_line(&index)["name"], json!("demo"));
+}
+
+/// Sends a publish with no credentials at all.
+async fn anonymous_publish(app: &TestApp, body: Vec<u8>) -> reqwest::Response {
+    reqwest::Client::new()
+        .put(format!("{}/r/private/api/v1/crates/new", app.base))
+        .body(body)
+        .send()
+        .await
+        .expect("publish request")
+}
+
+#[sqlx::test]
+async fn publish_without_token_is_401(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let response = anonymous_publish(&app, publish_body("demo", "0.1.0", NO_DEPS, b"x")).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers().contains_key("www-authenticate"));
+}
+
+/// The caller is checked before the body is read, so an anonymous over-limit
+/// body gets the 401, not a 413.
+#[sqlx::test]
+async fn anonymous_over_limit_publish_is_401_not_413(pool: PgPool) {
+    let app = spawn_with(pool, |cfg| cfg.max_publish_bytes = 1024).await;
+    let response = anonymous_publish(&app, vec![0_u8; 4096]).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// The caller is checked before the body is read: an anonymous publish gets
+/// its 401 while most of the declared body is still unsent.
+#[sqlx::test]
+async fn anonymous_publish_rejected_before_body_is_read(pool: PgPool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let app = spawn(pool).await;
+    let addr = app.base.trim_start_matches("http://").to_owned();
+    let mut stream = tokio::net::TcpStream::connect(&addr)
+        .await
+        .expect("connect");
+    stream
+        .write_all(
+            b"PUT /r/private/api/v1/crates/new HTTP/1.1\r\nHost: test\r\n\
+              Content-Length: 1000000\r\n\r\nonly a few bytes",
+        )
+        .await
+        .expect("send headers");
+
+    let mut buf = vec![0_u8; 512];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .expect("401 arrives before the body does")
+        .expect("read response");
+    let head = String::from_utf8_lossy(&buf[..read]);
+    assert!(head.starts_with("HTTP/1.1 401"), "{head}");
 }

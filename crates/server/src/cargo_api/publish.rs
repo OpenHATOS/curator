@@ -2,29 +2,29 @@
 
 use axum::{
     Json,
-    extract::{Path, State, rejection::BytesRejection},
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    body::{Body, to_bytes},
+    extract::{Path, State},
+    http::HeaderMap,
 };
-use bytes::Bytes;
 use curator_core::{
     api::RepoKind,
     publish::{PublishRequest, parse_publish_body},
     scope::Scope,
 };
+use http_body_util::LengthLimitError;
 use serde_json::{Value, json};
 
 use super::{repo_named, require_cargo, settings_and_base};
 use crate::{auth::MaybePrincipal, error::AppError, repos::local, state::AppState};
 
-/// The body limit is applied by the router from `max_publish_bytes`. An
-/// over-limit body comes back as a cargo-format 413.
+/// The body is read only after the caller is authorized, and then at most
+/// `max_publish_bytes`. An over-limit body comes back as a cargo-format 413.
 pub async fn publish(
     State(state): State<AppState>,
     Path(repo_name): Path<String>,
     headers: HeaderMap,
     principal: MaybePrincipal,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Result<Json<Value>, AppError> {
     let (_, base) = settings_and_base(&state, &headers).await?;
     let actor = require_cargo(&principal, Scope::Publish, &base)?
@@ -46,7 +46,7 @@ pub async fn publish(
 
     let warnings = match target.kind {
         RepoKind::Local => {
-            let req = publish_request(body)?;
+            let req = publish_request(body, state.config.max_publish_bytes).await?;
             local::publish(&state, &target, &actor, req).await?
         }
         RepoKind::Remote | RepoKind::Virtual => {
@@ -65,10 +65,9 @@ pub async fn publish(
     })))
 }
 
-fn publish_request(body: Result<Bytes, BytesRejection>) -> Result<PublishRequest, AppError> {
-    let bytes = body.map_err(|rejection| {
-        let too_large = rejection.into_response().status() == StatusCode::PAYLOAD_TOO_LARGE;
-        if too_large {
+async fn publish_request(body: Body, limit: usize) -> Result<PublishRequest, AppError> {
+    let bytes = to_bytes(body, limit).await.map_err(|err| {
+        if err.into_inner().downcast::<LengthLimitError>().is_ok() {
             AppError::PayloadTooLarge
         } else {
             AppError::BadRequest("unreadable publish body".into())

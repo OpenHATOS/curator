@@ -523,6 +523,7 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
+ "http-body-util",
  "rand",
  "reqwest",
  "semver",
