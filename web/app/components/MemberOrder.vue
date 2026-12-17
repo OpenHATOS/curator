@@ -121,9 +121,16 @@ async function save() {
       v-for="[remote, local] in remoteAboveLocal"
       :key="`${remote}|${local}`"
       role="alert"
-      class="rounded-md border border-warning bg-warning/10 px-3 py-2 text-sm"
+      class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/40 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
     >
-      Remote "{{ remote }}" ranks above local "{{ local }}". If someone publishes one of your private crate names to "{{ remote }}", that name will be served from "{{ remote }}".
+      <UIcon
+        name="i-lucide-triangle-alert"
+        class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
+        aria-hidden="true"
+      />
+      <span>
+        Remote "{{ remote }}" ranks above local "{{ local }}". If someone publishes one of your private crate names to "{{ remote }}", that name will be served from "{{ remote }}".
+      </span>
     </div>
 
     <ol ref="list" class="flex flex-col gap-2" aria-label="Members in precedence order">
@@ -131,60 +138,70 @@ async function save() {
         v-for="(member, index) in order"
         :key="member"
         :data-member="member"
-        class="flex items-center gap-2 rounded-md border border-default bg-default px-3 py-2"
+        class="flex items-center gap-3 rounded-[2px] bg-[#e8ecf0] px-3 py-2.5 text-[#0f141b]"
       >
         <UIcon
           v-if="isOwner"
           data-handle
           name="i-lucide-grip-vertical"
-          class="shrink-0 cursor-grab text-muted"
+          class="size-4 shrink-0 cursor-grab text-[#4d5764]"
           aria-hidden="true"
         />
-        <span class="w-6 shrink-0 text-sm text-muted tabular-nums">{{ index + 1 }}.</span>
-        <span class="min-w-0 flex-1 break-all">{{ member }}</span>
-        <span class="shrink-0 text-sm text-muted">{{ kindOf(member) }}</span>
-        <template v-if="isOwner">
-          <UButton
+        <span class="w-5 shrink-0 text-xs font-semibold text-[#4d5764] tabular-nums">{{ index + 1 }}.</span>
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span class="text-sm font-bold text-[#0f141b] break-all">{{ member }}</span>
+            <span v-if="kindOf(member)" class="text-xs text-[#39424e]">{{ kindOf(member) }}</span>
+          </div>
+          <div
+            class="mt-0.5 text-xs"
+            :class="kindOf(member) === 'local' ? 'font-semibold text-[#196157]' : 'text-[#4d5764]'"
+          >
+            {{ findCrateCreditLine(member, allRepos) }}
+          </div>
+        </div>
+        <div v-if="isOwner" class="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
             data-move="up"
-            icon="i-lucide-arrow-up"
-            color="neutral"
-            variant="ghost"
-            size="sm"
             :aria-label="`Move ${member} up`"
             :disabled="index === 0"
+            class="inline-flex size-7 items-center justify-center rounded-sm text-[#39424e] transition-colors duration-150 hover:bg-[#d5dce4] hover:text-[#0f141b] disabled:pointer-events-none disabled:opacity-30"
             @click="move(member, -1)"
-          />
-          <UButton
+          >
+            <UIcon name="i-lucide-arrow-up" class="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             data-move="down"
-            icon="i-lucide-arrow-down"
-            color="neutral"
-            variant="ghost"
-            size="sm"
             :aria-label="`Move ${member} down`"
             :disabled="index === order.length - 1"
+            class="inline-flex size-7 items-center justify-center rounded-sm text-[#39424e] transition-colors duration-150 hover:bg-[#d5dce4] hover:text-[#0f141b] disabled:pointer-events-none disabled:opacity-30"
             @click="move(member, 1)"
-          />
-          <UButton
-            icon="i-lucide-x"
-            color="neutral"
-            variant="ghost"
-            size="sm"
+          >
+            <UIcon name="i-lucide-arrow-down" class="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             :aria-label="`Remove ${member}`"
+            class="inline-flex size-7 items-center justify-center rounded-sm text-[#39424e] transition-colors duration-150 hover:bg-[#fee2e2] hover:text-[#b91c1c]"
             @click="remove(member)"
-          />
-        </template>
+          >
+            <UIcon name="i-lucide-x" class="size-4" aria-hidden="true" />
+          </button>
+        </div>
       </li>
     </ol>
-    <p v-if="order.length === 0" class="text-sm text-muted">
+    <p v-if="order.length === 0" class="text-sm text-[#8c9aa9]">
       {{ isOwner ? 'No members yet. Add one below.' : 'No members yet.' }}
     </p>
 
     <template v-if="isOwner">
       <label class="flex max-w-xs flex-col gap-1.5">
-        <span class="text-sm font-medium">Add member</span>
+        <span class="text-xs font-medium text-[#9aa7b5]">Add member</span>
         <select
           name="add_member"
-          class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+          class="h-9 rounded-md border border-[#2c3b4f] bg-[#121b27] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none disabled:opacity-60"
           :disabled="candidates.length === 0"
           @change="addMember"
         >

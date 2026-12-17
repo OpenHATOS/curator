@@ -32,10 +32,26 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined
 watch(searchText, (value) => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
-    q.value = value.trim()
-    page.value = 1
+    const trimmed = value.trim()
+    if (trimmed !== q.value) {
+      q.value = trimmed
+      page.value = 1
+    }
   }, SEARCH_DEBOUNCE_MS)
 })
+
+watch(
+  () => route.query.q,
+  (value) => {
+    const next = typeof value === 'string' ? value : ''
+    if (next !== q.value) {
+      clearTimeout(searchTimer)
+      searchText.value = next
+      q.value = next
+      page.value = 1
+    }
+  },
+)
 
 onBeforeUnmount(() => clearTimeout(searchTimer))
 
@@ -96,29 +112,39 @@ onMounted(() => {
 function crateHref(crate: PageCrateSummary['items'][number]): string {
   return `/crates/${encodeURIComponent(crate.repo)}/${encodeURIComponent(crate.name)}`
 }
+
+function isLocalRepo(repoName: string): boolean {
+  return repos.value.find((entry) => entry.name === repoName)?.kind === 'local'
+}
 </script>
 
 <template>
-  <div class="flex flex-col gap-6">
-    <h1 class="text-2xl font-semibold">Crates</h1>
+  <div class="flex w-full min-w-0 max-w-6xl flex-col gap-6">
+    <div>
+      <h1>Crates</h1>
+      <p class="mt-1 text-sm text-[#8c9aa9]">
+        Every crate stored or cached across your collections, with the source that holds it.
+      </p>
+    </div>
 
-    <form class="flex flex-wrap items-end gap-4" role="search" @submit.prevent>
-      <label class="flex min-w-64 flex-1 flex-col gap-1.5">
-        <span class="text-sm text-muted">Search crate names</span>
+    <form class="flex flex-wrap items-end gap-4 rounded-md border border-[#253244] bg-[#121b27] p-4" role="search" @submit.prevent>
+      <label class="flex min-w-56 flex-1 flex-col gap-1.5">
+        <span class="text-xs font-medium text-[#9aa7b5]">Search crate names</span>
         <input
           v-model="searchText"
           name="q"
           type="search"
           autocomplete="off"
-          class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary"
+          placeholder="Filter by crate name…"
+          class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] placeholder:text-[#8c9aa9] focus:border-[#d9a441] focus:outline-none"
         >
       </label>
       <label class="flex flex-col gap-1.5">
-        <span class="text-sm text-muted">Repository</span>
+        <span class="text-xs font-medium text-[#9aa7b5]">Repository</span>
         <select
           v-model="repo"
           name="repo"
-          class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary"
+          class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none"
           @change="page = 1"
         >
           <option value="">All repositories</option>
@@ -129,44 +155,55 @@ function crateHref(crate: PageCrateSummary['items'][number]): string {
       </label>
     </form>
 
-    <p v-if="loading && items.length === 0" class="text-muted">Loading…</p>
-    <p v-else-if="failed && items.length === 0" class="text-error">The crates could not be loaded.</p>
-    <p v-else-if="!loading && items.length === 0" class="text-muted">No crates match.</p>
+    <p v-if="loading && items.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>
+    <p v-else-if="failed && items.length === 0" class="text-sm text-[#f06b6b]">
+      The crates could not be loaded.
+    </p>
+    <p v-else-if="!loading && items.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+      No crates match.
+    </p>
 
-    <div v-else class="overflow-x-auto">
+    <div v-else class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
       <table class="w-full text-left text-sm">
         <caption class="sr-only">Crates, by repository and name</caption>
-        <thead class="text-muted">
+        <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
           <tr>
-            <th scope="col" class="py-2 pr-4 font-medium">Repository</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Name</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Latest</th>
-            <th scope="col" class="py-2 font-medium">Versions</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Name</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Repository</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Collection credit</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Latest</th>
+            <th scope="col" class="px-4 py-2.5 text-right font-medium">Versions</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody class="divide-y divide-[#253244]">
           <tr
             v-for="crate in items"
             :key="`${crate.repo}/${crate.name}`"
-            class="border-t border-default"
+            class="hover:bg-[#1f2c3c]/40"
           >
-            <td class="py-3 pr-4 text-muted">{{ crate.repo }}</td>
-            <td class="py-3 pr-4">
+            <td class="px-4 py-2.5">
               <NuxtLink
                 :to="crateHref(crate)"
-                class="font-medium hover:underline focus-visible:ring-2 focus-visible:ring-primary"
+                class="font-semibold text-[#f1f4f7] hover:text-[#d9a441] hover:underline"
               >
                 {{ crate.name }}
               </NuxtLink>
             </td>
-            <td class="py-3 pr-4 font-mono">{{ crate.latest ?? '—' }}</td>
-            <td class="py-3">{{ crate.versions }}</td>
+            <td class="px-4 py-2.5 text-[#9aa7b5]">{{ crate.repo }}</td>
+            <td
+              class="px-4 py-2.5 text-xs"
+              :class="isLocalRepo(crate.repo) ? 'font-medium text-[#4f9a8f]' : 'text-[#8c9aa9]'"
+            >
+              {{ findCrateCreditLine(crate.repo, repos) }}
+            </td>
+            <td class="px-4 py-2.5 font-mono text-xs text-[#c9d2dc]">{{ crate.latest ?? '—' }}</td>
+            <td class="px-4 py-2.5 text-right text-[#c9d2dc] tabular-nums">{{ crate.versions.toLocaleString() }}</td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <nav aria-label="Pages" class="flex items-center gap-3 text-sm">
+    <nav aria-label="Pages" class="flex flex-wrap items-center justify-between gap-4 text-sm">
       <UButton
         label="Previous"
         variant="outline"
@@ -174,7 +211,7 @@ function crateHref(crate: PageCrateSummary['items'][number]): string {
         :disabled="page <= 1"
         @click="page -= 1"
       />
-      <span class="text-muted">Page {{ page }} of {{ pageCount }}</span>
+      <span class="text-[#8c9aa9] tabular-nums">Page {{ page }} of {{ pageCount }}</span>
       <UButton
         label="Next"
         variant="outline"

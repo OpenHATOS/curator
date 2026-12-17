@@ -111,18 +111,18 @@ function submit() {
     </UFormField>
 
     <label class="flex flex-col gap-1.5">
-      <span class="text-sm font-medium">Kind</span>
+      <span class="text-sm font-medium text-[#e8ecf0]">Kind</span>
       <select
         v-model="kind"
         name="kind"
-        class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+        class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none disabled:opacity-60"
         :disabled="isEdit"
       >
         <option v-for="option in kinds" :key="option.value" :value="option.value">
           {{ option.label }}
         </option>
       </select>
-      <span class="text-sm text-muted">{{ hint }}</span>
+      <span class="text-xs text-[#8c9aa9]">{{ hint }}</span>
     </label>
 
     <template v-if="kind === 'remote'">
@@ -148,7 +148,7 @@ function submit() {
           :error="errors.metadataTtl || undefined"
           required
         >
-          <UInput v-model="metadataTtl" name="metadata_ttl_secs" inputmode="numeric" class="w-full" />
+          <UInput v-model="metadataTtl" name="metadata_ttl_secs" inputmode="numeric" class="w-full tabular-nums" />
         </UFormField>
         <UFormField
           label="Negative TTL (seconds)"
@@ -156,7 +156,7 @@ function submit() {
           :error="errors.negativeTtl || undefined"
           required
         >
-          <UInput v-model="negativeTtl" name="negative_ttl_secs" inputmode="numeric" class="w-full" />
+          <UInput v-model="negativeTtl" name="negative_ttl_secs" inputmode="numeric" class="w-full tabular-nums" />
         </UFormField>
       </div>
 

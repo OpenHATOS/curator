@@ -113,73 +113,87 @@ async function remove() {
 </script>
 
 <template>
-  <p v-if="loading" class="text-muted">Loading…</p>
-  <p v-else-if="failed || !repo" class="text-error">This repository could not be loaded.</p>
-  <div v-else-if="repo" class="flex max-w-3xl flex-col gap-8">
+  <p v-if="loading" class="text-sm text-[#8c9aa9]">Loading…</p>
+  <p v-else-if="failed || !repo" class="text-sm text-[#f06b6b]">
+    This repository could not be loaded.
+  </p>
+  <div v-else-if="repo" class="flex max-w-3xl flex-col gap-7">
     <div>
-      <NuxtLink to="/repos" class="text-sm text-muted hover:underline">← Repositories</NuxtLink>
+      <NuxtLink
+        to="/repos"
+        class="inline-flex items-center gap-1.5 text-sm text-[#8c9aa9] hover:text-[#f1f4f7] hover:underline"
+      >
+        <UIcon name="i-lucide-arrow-left" class="size-3.5" aria-hidden="true" />
+        <span>Repositories</span>
+      </NuxtLink>
       <div class="mt-2 flex flex-wrap items-center gap-3">
-        <h1 class="text-2xl font-semibold break-all">{{ repo.name }}</h1>
-        <UBadge :label="repo.kind" variant="subtle" />
+        <h1 class="break-all">{{ repo.name }}</h1>
+        <UBadge :label="repo.kind" :color="repo.kind === 'local' ? 'success' : repo.kind === 'virtual' ? 'warning' : 'neutral'" variant="subtle" />
       </div>
-      <p class="mt-1 text-sm text-muted">Created <RelativeTime :at="repo.created_at" /></p>
+      <p class="mt-1 text-sm text-[#8c9aa9]">
+        {{ repoCreditLine(repo) }} · Created <RelativeTime :at="repo.created_at" />
+      </p>
     </div>
 
     <template v-if="repo.kind === 'remote'">
-      <UCard>
-        <template #header>
-          <h2 class="font-semibold">Upstream</h2>
-        </template>
-        <div v-if="upstream" class="flex flex-col gap-1">
-          <p class="flex items-center gap-2">
+      <section aria-labelledby="upstream-heading" class="rounded-md border border-[#253244] bg-[#121b27] p-5">
+        <h2 id="upstream-heading" class="mb-3">Upstream</h2>
+        <div v-if="upstream" class="flex flex-col gap-1.5">
+          <p class="flex items-center gap-2.5 text-sm font-medium text-[#f1f4f7]">
             <span
               class="size-2.5 shrink-0 rounded-full"
-              :class="upstream.ok ? 'bg-success' : 'bg-error'"
+              :class="
+                upstream.ok
+                  ? 'bg-[#4f9a8f]'
+                  : 'bg-[#d9a441] shadow-[0_0_0_4px_rgba(217,164,65,0.25)]'
+              "
               aria-hidden="true"
             />
-            {{ upstream.ok ? 'Healthy' : 'Failing' }}
+            <span>{{ upstream.ok ? 'Healthy' : 'Failing' }}</span>
           </p>
-          <p v-if="upstream.last_error" class="text-sm text-error">{{ upstream.last_error }}</p>
-          <p class="text-sm text-muted">
+          <p v-if="upstream.last_error" class="text-sm text-[#f06b6b]">{{ upstream.last_error }}</p>
+          <p class="text-xs text-[#8c9aa9]">
             <template v-if="upstream.last_checked_at">
               Last checked <RelativeTime :at="upstream.last_checked_at" />
             </template>
             <template v-else>Not checked yet</template>
           </p>
         </div>
-        <p v-else class="text-sm text-muted">Not checked yet.</p>
-      </UCard>
+        <p v-else class="text-sm text-[#8c9aa9]">Not checked yet.</p>
+      </section>
 
-      <UCard v-if="isOwner">
-        <template #header>
-          <h2 class="font-semibold">Settings</h2>
-        </template>
+      <section v-if="isOwner" aria-labelledby="repo-settings-heading" class="rounded-md border border-[#253244] bg-[#121b27] p-5">
+        <h2 id="repo-settings-heading" class="mb-4">Settings</h2>
         <RepoForm mode="edit" :initial="repo" :pending="saving" @submit="save" />
-      </UCard>
+      </section>
     </template>
 
-    <p v-else-if="repo.kind === 'local'" class="text-sm text-muted">
-      Local repository. Crates published here are stored by curator.
-    </p>
+    <div
+      v-else-if="repo.kind === 'local'"
+      class="flex items-start gap-3 rounded-[2px] border border-[#253244] bg-[#121b27] px-4 py-3 text-sm text-[#c9d2dc]"
+    >
+      <UIcon name="i-lucide-database" class="mt-0.5 size-4 shrink-0 text-[#4f9a8f]" aria-hidden="true" />
+      <p>Local repository. Crates published here are stored permanently by curator.</p>
+    </div>
 
-    <section v-else aria-labelledby="members-heading" class="flex flex-col gap-8">
+    <section v-else aria-labelledby="members-heading" class="flex flex-col gap-7">
       <div class="flex flex-col gap-3">
-        <h2 id="members-heading" class="font-semibold">Members, in order</h2>
-        <p class="text-sm text-muted">
+        <h2 id="members-heading">Members, in order</h2>
+        <p class="text-sm text-[#8c9aa9]">
           A crate name is served by the first member, in this order, that owns it. If a member is
           unavailable, resolution stops there.
         </p>
         <MemberOrder :repo="repo" :all-repos="allRepos" @saved="onSaved" />
       </div>
 
-      <div class="flex flex-col gap-3">
-        <h2 class="font-semibold">Publish target</h2>
+      <div class="flex flex-col gap-3 rounded-md border border-[#253244] bg-[#121b27] p-5">
+        <h2>Publish target</h2>
         <label v-if="isOwner" class="flex max-w-xs flex-col gap-1.5">
-          <span class="text-sm text-muted">Where crates published to this repo are stored</span>
+          <span class="text-sm text-[#8c9aa9]">Where crates published to this repo are stored</span>
           <select
             v-model="publishTarget"
             name="default_publish_target"
-            class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+            class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none disabled:opacity-60"
             :disabled="savingTarget"
             @change="setPublishTarget"
           >
@@ -187,8 +201,8 @@ async function remove() {
             <option v-for="member in localMembers" :key="member" :value="member">{{ member }}</option>
           </select>
         </label>
-        <p v-else class="text-sm">
-          <span class="text-muted">Where crates published to this repo are stored:</span>
+        <p v-else class="text-sm text-[#e8ecf0]">
+          <span class="text-[#8c9aa9]">Where crates published to this repo are stored:</span>
           {{ repo.virtual?.default_publish_target || 'None' }}
         </p>
       </div>
@@ -197,16 +211,16 @@ async function remove() {
     </section>
 
     <div v-if="repo.kind !== 'virtual'">
-      <UButton :to="browseHref" label="Browse crates" variant="outline" color="neutral" />
+      <UButton :to="browseHref" label="Browse crates" icon="i-lucide-package" variant="outline" color="neutral" />
     </div>
 
     <section
       v-if="isOwner"
       aria-labelledby="danger-heading"
-      class="flex flex-col gap-3 border-t border-default pt-6"
+      class="flex flex-col gap-3 border-t border-[#253244] pt-6"
     >
-      <h2 id="danger-heading" class="font-semibold text-error">Danger zone</h2>
-      <p class="text-sm text-muted">
+      <h2 id="danger-heading" class="text-[#f06b6b]">Danger zone</h2>
+      <p class="text-sm text-[#8c9aa9]">
         Deleting a repository removes its crate records. Blobs stay on disk.
       </p>
       <div>
