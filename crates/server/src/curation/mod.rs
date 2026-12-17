@@ -7,6 +7,7 @@ pub mod dates;
 pub mod rules;
 pub mod settings;
 pub mod sync;
+pub mod waivers;
 
 use serde::{Deserialize, Serialize};
 

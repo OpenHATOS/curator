@@ -8,6 +8,7 @@ use curator_server::{
     curation::{
         ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams, dates, settings,
         sync::{self, SyncOutcome},
+        waivers::{self, NewWaiver, WaiverError},
     },
     repos::model::{RepoRow, get_repo},
     testing,
@@ -592,4 +593,174 @@ async fn date_update_failure_after_index_store_still_serves_index(pool: PgPool) 
             ("1.0.1".to_owned(), None, None),
         ]
     );
+}
+
+// Waivers
+
+/// Inserts a remote repo, the one that owns waivers, and returns its id.
+async fn remote_repo_id(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO repositories (name, kind) VALUES ('crates-io', 'remote') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("insert repo")
+}
+
+/// A waiver for every rule and version of `serde_yaml` in `repo_id`.
+fn new_waiver(repo_id: i64, reason: &str) -> NewWaiver {
+    NewWaiver {
+        repo_id,
+        crate_name_lower: "serde_yaml".into(),
+        version_req: None,
+        rule: None,
+        reason: reason.into(),
+        expires_at: None,
+    }
+}
+
+#[sqlx::test]
+async fn expired_waiver_not_returned_by_active_for(pool: PgPool) {
+    let repo_id = remote_repo_id(&pool).await;
+    let expires_at = Utc::now() + chrono::Duration::hours(1);
+    let mut new = new_waiver(repo_id, "temporary exemption");
+    new.expires_at = Some(expires_at);
+    waivers::create(&pool, new, "alice")
+        .await
+        .expect("create waiver");
+
+    let before = waivers::active_for(
+        &pool,
+        repo_id,
+        "serde_yaml",
+        expires_at - chrono::Duration::minutes(1),
+    )
+    .await
+    .expect("active before expiry");
+    assert_eq!(before.len(), 1, "the waiver is active before it expires");
+
+    let after = waivers::active_for(
+        &pool,
+        repo_id,
+        "serde_yaml",
+        expires_at + chrono::Duration::minutes(1),
+    )
+    .await
+    .expect("active after expiry");
+    assert!(after.is_empty(), "an expired waiver is not returned");
+}
+
+#[sqlx::test]
+async fn revoked_waiver_not_returned_by_active_for(pool: PgPool) {
+    let repo_id = remote_repo_id(&pool).await;
+    let created = waivers::create(&pool, new_waiver(repo_id, "vetted"), "alice")
+        .await
+        .expect("create waiver");
+    assert!(
+        waivers::revoke(&pool, created.id, "bob")
+            .await
+            .expect("revoke waiver"),
+        "revoking an active waiver reports true"
+    );
+
+    let active = waivers::active_for(&pool, repo_id, "serde_yaml", Utc::now())
+        .await
+        .expect("active waivers");
+    assert!(active.is_empty(), "a revoked waiver is not returned");
+}
+
+#[sqlx::test]
+async fn create_rejects_blank_reason(pool: PgPool) {
+    let repo_id = remote_repo_id(&pool).await;
+    let err = waivers::create(&pool, new_waiver(repo_id, "   "), "alice")
+        .await
+        .expect_err("a blank reason is rejected");
+    assert!(matches!(err, WaiverError::InvalidReason), "{err:?}");
+
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM policy_waivers")
+        .fetch_one(&pool)
+        .await
+        .expect("count waivers");
+    assert_eq!(count, 0, "a rejected waiver is not stored");
+}
+
+#[sqlx::test]
+async fn create_rejects_unparsable_version_req(pool: PgPool) {
+    let repo_id = remote_repo_id(&pool).await;
+    let mut new = new_waiver(repo_id, "vetted");
+    new.version_req = Some("not a version".into());
+    let err = waivers::create(&pool, new, "alice")
+        .await
+        .expect_err("an unparsable version requirement is rejected");
+    assert!(
+        matches!(&err, WaiverError::InvalidVersionReq(text) if text == "not a version"),
+        "{err:?}"
+    );
+}
+
+#[sqlx::test]
+async fn create_writes_audit_row(pool: PgPool) {
+    let repo_id = remote_repo_id(&pool).await;
+    let created = waivers::create(&pool, new_waiver(repo_id, "vetted"), "alice")
+        .await
+        .expect("create waiver");
+
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT actor, action, target, details->>'id' FROM audit_log \
+         WHERE action = 'curation.waiver.create'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read audit rows");
+    assert_eq!(
+        rows,
+        [(
+            "alice".to_owned(),
+            "curation.waiver.create".to_owned(),
+            "serde_yaml".to_owned(),
+            created.id.to_string(),
+        )]
+    );
+}
+
+#[sqlx::test]
+async fn list_filters_by_repo_and_hides_inactive_by_default(pool: PgPool) {
+    let repo_id = remote_repo_id(&pool).await;
+    let other_repo_id: i64 = sqlx::query_scalar(
+        "INSERT INTO repositories (name, kind) VALUES ('other-remote', 'remote') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert second repo");
+
+    let active = waivers::create(&pool, new_waiver(repo_id, "vetted"), "alice")
+        .await
+        .expect("create active waiver");
+    let revoked = waivers::create(&pool, new_waiver(repo_id, "withdrawn"), "alice")
+        .await
+        .expect("create waiver to revoke");
+    waivers::revoke(&pool, revoked.id, "alice")
+        .await
+        .expect("revoke waiver");
+    waivers::create(&pool, new_waiver(other_repo_id, "elsewhere"), "alice")
+        .await
+        .expect("create waiver in other repo");
+
+    let ids = |listed: Vec<waivers::Waiver>| -> Vec<i64> {
+        listed.into_iter().map(|waiver| waiver.id).collect()
+    };
+    let in_repo = waivers::list(&pool, Some(repo_id), false)
+        .await
+        .expect("list one repo");
+    assert_eq!(ids(in_repo), [active.id]);
+
+    let everything = waivers::list(&pool, Some(repo_id), true)
+        .await
+        .expect("list including inactive");
+    assert_eq!(ids(everything), [active.id, revoked.id]);
+
+    let all_repos = waivers::list(&pool, None, false)
+        .await
+        .expect("list all repos");
+    assert_eq!(all_repos.len(), 2, "active waivers from both repos");
 }
