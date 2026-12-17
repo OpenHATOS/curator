@@ -74,6 +74,8 @@ async fn lists_read_tools(pool: PgPool) {
         [
             "audit_log",
             "crate_detail",
+            "curation_blocked",
+            "curation_evaluate",
             "get_repository",
             "list_repositories",
             "resolve_crate",
@@ -301,6 +303,39 @@ async fn mount_serde_index(app: &TestApp) {
         .respond_with(ResponseTemplate::new(200).set_body_string(format!("{line}\n")))
         .mount(&app.upstream)
         .await;
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn curation_evaluate_explains_the_block(pool: PgPool) {
+    let app = spawn(pool).await;
+    mount_serde_index(&app).await;
+    let mcp = connect(client(&app), false).await;
+    // The crate detail call fetches the upstream index into the cache first.
+    let fetched = call(
+        &mcp,
+        "crate_detail",
+        json!({"repo": "crates-io", "name": "serde"}),
+    )
+    .await;
+    assert_ne!(fetched.is_error, Some(true), "{}", first_text(&fetched));
+
+    let verdict = call(
+        &mcp,
+        "curation_evaluate",
+        json!({"repo": "crates-io", "name": "serde", "version": "1.0.0"}),
+    )
+    .await;
+
+    assert_ne!(verdict.is_error, Some(true), "{}", first_text(&verdict));
+    let reply: Value = serde_json::from_str(&first_text(&verdict)).expect("JSON");
+    assert_eq!(reply["is_blocked"], true);
+    let rules: Vec<&str> = reply["blocked"]
+        .as_array()
+        .expect("blocked reasons")
+        .iter()
+        .filter_map(|reason| reason["rule"].as_str())
+        .collect();
+    assert!(rules.contains(&"single_version"), "{rules:?}");
 }
 
 #[sqlx::test(migrations = "../server/migrations")]

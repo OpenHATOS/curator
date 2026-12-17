@@ -6,6 +6,7 @@ use clap::{Subcommand, ValueEnum};
 use comfy_table::Table;
 use curator_core::api::{CrateDetail, CrateSummary};
 
+use super::curation;
 use crate::{config::Ctx, output};
 
 #[derive(Subcommand, Debug)]
@@ -50,6 +51,11 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Show the cached versions that depend on a version, and through them, others.
+    Dependents(curation::TreeArgs),
+    /// Show the dependency tree of a version. Each requirement resolves to the
+    /// highest cached version it matches.
+    Dependencies(curation::TreeArgs),
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -124,6 +130,8 @@ pub async fn run(ctx: &Ctx, command: Command) -> Result<()> {
             output::say(ctx.json, format!("released {name} from {repo}"));
             Ok(())
         }
+        Command::Dependents(args) => curation::dependents(ctx, &args).await,
+        Command::Dependencies(args) => curation::dependencies(ctx, &args).await,
     }
 }
 

@@ -361,6 +361,46 @@ pub struct SyncOutcomeView {
     pub changed: bool,
 }
 
+/// A cached version that depends on the queried one, or on another dependent
+/// one level closer to the query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DependentNode {
+    pub depth: u8,
+    pub crate_name: String,
+    pub version: String,
+    /// The requirement this version places on the node it depends on.
+    pub req: String,
+    pub kind: String,
+    pub optional: bool,
+    /// The node this version depends on, one level closer to the query.
+    pub depends_on_crate: String,
+    pub depends_on_version: Option<String>,
+    /// Always true: a requirement resolves to the highest cached non-yanked
+    /// version it matches, which is not a lockfile pick.
+    pub approximate: bool,
+}
+
+/// One dependency edge of a cached version, with the version it resolves to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DependencyNode {
+    pub depth: u8,
+    pub from_crate: String,
+    pub from_version: String,
+    /// The dependency's crate name, lowercased as the requirement names it.
+    pub crate_name: String,
+    pub req: String,
+    pub kind: String,
+    pub optional: bool,
+    pub target: Option<String>,
+    /// The highest cached non-yanked match, or `None` when the crate is not
+    /// cached or no cached version matches.
+    pub resolved_version: Option<String>,
+    /// Always true: see [`DependentNode::approximate`].
+    pub approximate: bool,
+}
+
 /// Server-wide runtime settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

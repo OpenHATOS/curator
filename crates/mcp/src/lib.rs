@@ -70,6 +70,26 @@ pub struct AuditLogArgs {
     pub page: Option<u32>,
 }
 
+/// Arguments for `curation_evaluate`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CurationEvaluateArgs {
+    /// Repository that caches the crate: a remote repo, or a virtual repo.
+    pub repo: String,
+    /// Crate name.
+    pub name: String,
+    /// Exact version, such as `0.1.0`.
+    pub version: String,
+}
+
+/// Arguments for `curation_blocked`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CurationBlockedArgs {
+    /// Limit the list to one repository. Optional.
+    pub repo: Option<String>,
+    /// Page number, from 1. Optional.
+    pub page: Option<u32>,
+}
+
 /// Arguments for `set_virtual_members`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetVirtualMembersArgs {
@@ -185,6 +205,32 @@ impl CuratorMcp {
             self.client
                 .audit(args.page, None, args.action.as_deref())
                 .await,
+        ))
+    }
+
+    #[tool(
+        description = "Explain the policy verdict for one cached crate version: which rules block it, which dry-run rules would, and which waivers lifted a reason. Read-only; records nothing."
+    )]
+    async fn curation_evaluate(
+        &self,
+        Parameters(args): Parameters<CurationEvaluateArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(json_result(
+            self.client
+                .evaluate(&args.repo, &args.name, &args.version)
+                .await,
+        ))
+    }
+
+    #[tool(
+        description = "List cached crate versions that an enforcing policy rule blocks, most recently blocked first, optionally for one repository. Read-only."
+    )]
+    async fn curation_blocked(
+        &self,
+        Parameters(args): Parameters<CurationBlockedArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(json_result(
+            self.client.blocked(args.repo.as_deref(), args.page).await,
         ))
     }
 }

@@ -8,9 +8,10 @@ mod precedence;
 use std::{fmt, time::Duration};
 
 use curator_core::api::{
-    AuditEntry, AuthMethods, CrateDetail, CrateSummary, CreateRepo, CreateToken, CreatedToken,
-    Login, Me, Page, Repo, ResolveResult, SetMembers, Settings, Stats, TokenInfo, UpdateRepo,
-    YankOverride,
+    AuditEntry, AuthMethods, BlockedVersionView, CrateDetail, CrateSummary, CreateRepo,
+    CreateToken, CreateWaiver, CreatedToken, DependencyNode, DependentNode, Login, Me, Page, Repo,
+    ResolveResult, RuleView, SetMembers, Settings, Stats, SyncOutcomeView, SyncStatusView,
+    TokenInfo, UpdateRepo, UpdateRule, VerdictView, WaiverView, YankOverride,
 };
 use reqwest::{Method, RequestBuilder, Response, header};
 use serde::de::DeserializeOwned;
@@ -437,6 +438,241 @@ impl Client {
         self.json(
             self.request(Method::GET, &["api", "v1", "admin", "audit"])
                 .query(&query),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/admin/curation/rules`: the five policy rules and their settings.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn list_curation_rules(&self) -> Result<Vec<RuleView>, ClientError> {
+        self.json(self.request(Method::GET, &["api", "v1", "admin", "curation", "rules"]))
+            .await
+    }
+
+    /// `PUT /api/v1/admin/curation/rules/{rule}`: replaces one rule's settings.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; an unknown mode or invalid parameters are `Api`
+    /// with status 400.
+    pub async fn update_curation_rule(
+        &self,
+        rule: &str,
+        body: &UpdateRule,
+    ) -> Result<RuleView, ClientError> {
+        self.json(
+            self.request(
+                Method::PUT,
+                &["api", "v1", "admin", "curation", "rules", rule],
+            )
+            .json(body),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/admin/curation/waivers`. `repo` keeps one repo's waivers.
+    /// Revoked and expired waivers are listed only when `include_inactive`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn list_waivers(
+        &self,
+        repo: Option<&str>,
+        include_inactive: bool,
+    ) -> Result<Vec<WaiverView>, ClientError> {
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(repo) = repo {
+            query.push(("repo", repo.to_owned()));
+        }
+        if include_inactive {
+            query.push(("include_inactive", "true".to_owned()));
+        }
+        self.json(
+            self.request(Method::GET, &["api", "v1", "admin", "curation", "waivers"])
+                .query(&query),
+        )
+        .await
+    }
+
+    /// `POST /api/v1/admin/curation/waivers`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; a crate that is not cached is `Api` with status 404,
+    /// and a blank reason or an unknown rule is status 400.
+    pub async fn create_waiver(&self, body: &CreateWaiver) -> Result<WaiverView, ClientError> {
+        self.json(
+            self.request(Method::POST, &["api", "v1", "admin", "curation", "waivers"])
+                .json(body),
+        )
+        .await
+    }
+
+    /// `DELETE /api/v1/admin/curation/waivers/{id}`: revokes a waiver.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; no active waiver with this id is `Api` with status 404.
+    pub async fn revoke_waiver(&self, id: i64) -> Result<(), ClientError> {
+        let id = id.to_string();
+        self.no_content(self.request(
+            Method::DELETE,
+            &["api", "v1", "admin", "curation", "waivers", &id],
+        ))
+        .await
+    }
+
+    /// `GET /api/v1/admin/curation/evaluate`: the policy verdict for one
+    /// cached version. Records nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; a crate or version that is not cached is `Api`
+    /// with status 404.
+    pub async fn evaluate(
+        &self,
+        repo: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<VerdictView, ClientError> {
+        let query = [("repo", repo), ("crate", name), ("version", version)];
+        self.json(
+            self.request(Method::GET, &["api", "v1", "admin", "curation", "evaluate"])
+                .query(&query),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/admin/curation/blocked`: cached versions an enforcing rule
+    /// blocks, most recently blocked first. `repo` keeps one repo's versions.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn blocked(
+        &self,
+        repo: Option<&str>,
+        page: Option<u32>,
+    ) -> Result<Page<BlockedVersionView>, ClientError> {
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(repo) = repo {
+            query.push(("repo", repo.to_owned()));
+        }
+        push_page(&mut query, page, None);
+        self.json(
+            self.request(Method::GET, &["api", "v1", "admin", "curation", "blocked"])
+                .query(&query),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/admin/curation/advisories/status`: when the `RustSec`
+    /// database was last synced.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`].
+    pub async fn advisory_status(&self) -> Result<SyncStatusView, ClientError> {
+        self.json(self.request(
+            Method::GET,
+            &["api", "v1", "admin", "curation", "advisories", "status"],
+        ))
+        .await
+    }
+
+    /// `POST /api/v1/admin/curation/advisories/sync`: fetches the `RustSec`
+    /// advisory database now.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; a failed fetch is `Api` with status 503, and the
+    /// stored advisories are kept.
+    pub async fn sync_advisories(&self) -> Result<SyncOutcomeView, ClientError> {
+        self.json(self.request(
+            Method::POST,
+            &["api", "v1", "admin", "curation", "advisories", "sync"],
+        ))
+        .await
+    }
+
+    /// `GET .../versions/{vers}/dependents?depth=`: cached versions that
+    /// depend on this one. `depth` defaults to 3 on the server and is clamped
+    /// to 1 to 10.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; an uncached crate or version is `Api` with status 404.
+    pub async fn dependents(
+        &self,
+        repo: &str,
+        name: &str,
+        vers: &str,
+        depth: Option<u32>,
+    ) -> Result<Vec<DependentNode>, ClientError> {
+        let query: Vec<(&str, String)> = depth
+            .map(|d| ("depth", d.to_string()))
+            .into_iter()
+            .collect();
+        self.json(
+            self.request(
+                Method::GET,
+                &[
+                    "api",
+                    "v1",
+                    "admin",
+                    "repos",
+                    repo,
+                    "crates",
+                    name,
+                    "versions",
+                    vers,
+                    "dependents",
+                ],
+            )
+            .query(&query),
+        )
+        .await
+    }
+
+    /// `GET .../versions/{vers}/dependencies?depth=`: the dependency edges of
+    /// this version. `depth` defaults to 3 on the server and is clamped to 1
+    /// to 10.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ClientError`]; an uncached crate or version is `Api` with status 404.
+    pub async fn dependencies(
+        &self,
+        repo: &str,
+        name: &str,
+        vers: &str,
+        depth: Option<u32>,
+    ) -> Result<Vec<DependencyNode>, ClientError> {
+        let query: Vec<(&str, String)> = depth
+            .map(|d| ("depth", d.to_string()))
+            .into_iter()
+            .collect();
+        self.json(
+            self.request(
+                Method::GET,
+                &[
+                    "api",
+                    "v1",
+                    "admin",
+                    "repos",
+                    repo,
+                    "crates",
+                    name,
+                    "versions",
+                    vers,
+                    "dependencies",
+                ],
+            )
+            .query(&query),
         )
         .await
     }

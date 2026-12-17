@@ -722,6 +722,204 @@ async fn repo_create_virtual_applies_members_then_target(pool: PgPool) {
     assert_eq!(target.as_deref(), Some("private"));
 }
 
+/// Serves `name` at `vers` from the fake upstream, with the given `deps`.
+async fn mount_crate(app: &TestApp, name: &str, vers: &str, deps: serde_json::Value) {
+    let line = serde_json::json!({
+        "name": name,
+        "vers": vers,
+        "deps": deps,
+        "cksum": "00",
+        "features": {},
+        "yanked": false,
+    });
+    let index = format!("/{}/{}/{name}", &name[..2], &name[2..4]);
+    Mock::given(method("GET"))
+        .and(path(index))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!("{line}\n")))
+        .mount(&app.upstream)
+        .await;
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn rules_command_prints_five_rules(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness.run(&["curation", "rules"]).await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for rule in [
+        "vulnerable",
+        "unmaintained",
+        "stale",
+        "single_version",
+        "immature",
+    ] {
+        assert!(out.stdout.contains(rule), "{rule} missing: {}", out.stdout);
+    }
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn rule_set_changes_only_the_options_given(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let set = harness
+        .run(&[
+            "curation",
+            "rule",
+            "set",
+            "immature",
+            "--mode",
+            "dry-run",
+            "--param",
+            "min_age_days=5",
+        ])
+        .await;
+
+    assert_eq!(set.code, 0, "{}", set.stderr);
+    let out = harness.run(&["--json", "curation", "rules"]).await;
+    let rules: Vec<curator_core::api::RuleView> =
+        serde_json::from_str(&out.stdout).expect("rules JSON");
+    let immature = rules
+        .iter()
+        .find(|rule| rule.rule == "immature")
+        .expect("immature rule");
+    assert_eq!(immature.mode, "dry_run");
+    assert!(immature.enabled, "enabled was not given, so it stays on");
+    assert_eq!(immature.params["min_age_days"], 5);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn evaluate_prints_reason_for_blocked_version(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    mount_serde_index(&harness.app).await;
+    // Evaluation answers from the cache, so the crate is fetched first. Its
+    // only version makes the single_version rule block it.
+    let shown = harness.run(&["crate", "show", "crates-io", "serde"]).await;
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+
+    let out = harness
+        .run(&["curation", "evaluate", "crates-io", "serde", "1.0.0"])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("blocked"), "{}", out.stdout);
+    assert!(out.stdout.contains("single_version"), "{}", out.stdout);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn waiver_add_then_list_shows_it(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    mount_serde_index(&harness.app).await;
+    // A waiver needs the crate cached in its repo.
+    let shown = harness.run(&["crate", "show", "crates-io", "serde"]).await;
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+
+    let added = harness
+        .run(&[
+            "curation",
+            "waiver",
+            "add",
+            "--repo",
+            "crates-io",
+            "--crate",
+            "serde",
+            "--reason",
+            "reviewed by the security team",
+        ])
+        .await;
+    assert_eq!(added.code, 0, "{}", added.stderr);
+    let listed = harness.run(&["curation", "waiver", "list"]).await;
+
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    assert!(listed.stdout.contains("serde"), "{}", listed.stdout);
+    assert!(
+        listed.stdout.contains("reviewed by the security team"),
+        "{}",
+        listed.stdout
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn waiver_remove_takes_it_out_of_the_list(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    mount_serde_index(&harness.app).await;
+    let shown = harness.run(&["crate", "show", "crates-io", "serde"]).await;
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let added = harness
+        .run(&[
+            "--json",
+            "curation",
+            "waiver",
+            "add",
+            "--repo",
+            "crates-io",
+            "--crate",
+            "serde",
+            "--reason",
+            "temporary exemption",
+        ])
+        .await;
+    assert_eq!(added.code, 0, "{}", added.stderr);
+    let waiver: curator_core::api::WaiverView =
+        serde_json::from_str(&added.stdout).expect("waiver JSON");
+
+    let removed = harness
+        .run(&["curation", "waiver", "remove", &waiver.id.to_string()])
+        .await;
+
+    assert_eq!(removed.code, 0, "{}", removed.stderr);
+    let listed = harness.run(&["curation", "waiver", "list"]).await;
+    assert!(
+        !listed.stdout.contains("temporary exemption"),
+        "{}",
+        listed.stdout
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn advisory_status_before_any_sync_says_never(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+
+    let out = harness.run(&["curation", "advisories", "status"]).await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("never"), "{}", out.stdout);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn dependents_prints_tree(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    mount_crate(&harness.app, "tree-leaf", "1.0.0", serde_json::json!([])).await;
+    mount_crate(
+        &harness.app,
+        "tree-root",
+        "1.0.0",
+        serde_json::json!([{
+            "name": "tree-leaf",
+            "req": "^1.0",
+            "kind": "normal",
+            "optional": false,
+            "target": null,
+            "package": null,
+            "registry": null,
+        }]),
+    )
+    .await;
+    // Edges are stored when a version is cached, so both crates are fetched first.
+    for name in ["tree-leaf", "tree-root"] {
+        let shown = harness.run(&["crate", "show", "crates-io", name]).await;
+        assert_eq!(shown.code, 0, "{}", shown.stderr);
+    }
+
+    let out = harness
+        .run(&["crate", "dependents", "crates-io", "tree-leaf", "1.0.0"])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.starts_with("tree-leaf 1.0.0"), "{}", out.stdout);
+    assert!(out.stdout.contains("└── tree-root 1.0.0"), "{}", out.stdout);
+}
+
 /// The file holds a token, so only its owner may read it.
 #[cfg(unix)]
 fn assert_private(path: &Path) {

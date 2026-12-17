@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod crate_;
+pub mod curation;
 pub mod login;
 pub mod repo;
 pub mod resolve;
@@ -37,6 +38,9 @@ pub enum Command {
     /// Manage API tokens.
     #[command(subcommand)]
     Token(token::Command),
+    /// Manage curation policies: rules, waivers, blocked versions and advisories.
+    #[command(subcommand)]
+    Curation(curation::Command),
     /// Show the audit log.
     Audit(audit::Args),
     /// Print the cargo configuration for a virtual repo.
@@ -58,6 +62,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Crate(command) => crate_::run(&ctx, command).await,
         Command::Resolve(args) => resolve::run(&ctx, &args).await,
         Command::Token(command) => token::run(&ctx, command).await,
+        Command::Curation(command) => curation::run(&ctx, command).await,
         Command::Audit(args) => audit::run(&ctx, &args).await,
         Command::Setup(args) => setup::run(&ctx, &args).await,
     }

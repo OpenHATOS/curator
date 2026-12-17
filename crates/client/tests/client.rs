@@ -2,7 +2,7 @@
 
 use curator_client::{Client, ClientError, login};
 use curator_core::{
-    api::{CreateRepo, CreateToken, RepoKind},
+    api::{CreateRepo, CreateToken, RepoKind, UpdateRule},
     scope::Scope,
 };
 use curator_server::testing::{TestApp, spawn};
@@ -157,6 +157,95 @@ async fn unreachable() {
         err.to_string()
             .starts_with("cannot reach curator at http://127.0.0.1:9/: "),
         "message was {err}"
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn curation_rules_list_and_update(pool: PgPool) {
+    let app = spawn(pool).await;
+    let client = client(&app);
+
+    let rules = client.list_curation_rules().await.expect("list rules");
+    assert_eq!(rules.len(), 5);
+    assert!(
+        rules
+            .iter()
+            .all(|rule| rule.enabled && rule.mode == "enforce")
+    );
+
+    let saved = client
+        .update_curation_rule(
+            "immature",
+            &UpdateRule {
+                enabled: true,
+                mode: "dry_run".into(),
+                params: serde_json::json!({ "min_age_days": 5 }),
+            },
+        )
+        .await
+        .expect("update rule");
+    assert_eq!(saved.mode, "dry_run");
+    let fetched = client.list_curation_rules().await.expect("list rules");
+    let immature = fetched
+        .iter()
+        .find(|rule| rule.rule == "immature")
+        .expect("immature rule");
+    assert_eq!(immature.mode, "dry_run");
+    assert_eq!(immature.params["min_age_days"], 5);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn curation_evaluate_unknown_crate_is_not_found(pool: PgPool) {
+    let app = spawn(pool).await;
+
+    let err = client(&app)
+        .evaluate("crates-io", "no-such-crate", "1.0.0")
+        .await
+        .expect_err("crate is not cached");
+
+    assert!(
+        matches!(err, ClientError::Api { status: 404, .. }),
+        "{err:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn curation_revoke_unknown_waiver_is_not_found(pool: PgPool) {
+    let app = spawn(pool).await;
+
+    let err = client(&app)
+        .revoke_waiver(999)
+        .await
+        .expect_err("no such waiver");
+
+    assert!(
+        matches!(err, ClientError::Api { status: 404, .. }),
+        "{err:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn curation_advisory_status_starts_as_never(pool: PgPool) {
+    let app = spawn(pool).await;
+
+    let status = client(&app).advisory_status().await.expect("status");
+
+    assert_eq!(status.status, "never");
+    assert_eq!(status.advisory_count, 0);
+}
+
+#[sqlx::test(migrations = "../server/migrations")]
+async fn curation_dependencies_unknown_crate_is_not_found(pool: PgPool) {
+    let app = spawn(pool).await;
+
+    let err = client(&app)
+        .dependencies("crates-io", "no-such-crate", "1.0.0", None)
+        .await
+        .expect_err("crate is not cached");
+
+    assert!(
+        matches!(err, ClientError::Api { status: 404, .. }),
+        "{err:?}"
     );
 }
 
