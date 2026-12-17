@@ -63,43 +63,54 @@ function toggle(id: number) {
 </script>
 
 <template>
-  <div class="flex flex-col gap-6">
-    <h1 class="text-2xl font-semibold">Audit log</h1>
+  <div class="flex w-full min-w-0 max-w-6xl flex-col gap-6">
+    <div>
+      <h1>Audit log</h1>
+      <p class="mt-1 text-sm text-[#8c9aa9]">
+        Administrative and token actions recorded by curator, newest first.
+      </p>
+    </div>
 
-    <form class="flex flex-wrap items-end gap-3" novalidate @submit.prevent="applyFilter">
-      <UFormField label="Action" name="action" help="Shows only entries with this action, such as token.create.">
-        <UInput v-model="actionInput" name="action" autocomplete="off" spellcheck="false" />
+    <form class="rounded-md border border-[#253244] bg-[#121b27] p-4" novalidate @submit.prevent="applyFilter">
+      <UFormField label="Action" name="action" class="min-w-0 max-w-full" help="Shows only entries with this action, such as token.create.">
+        <div class="flex flex-wrap items-center gap-3">
+          <UInput v-model="actionInput" name="action" class="min-w-0 flex-1 sm:max-w-xs" autocomplete="off" spellcheck="false" />
+          <UButton type="submit" label="Apply" variant="outline" color="neutral" />
+        </div>
       </UFormField>
-      <UButton type="submit" label="Apply" variant="outline" color="neutral" />
     </form>
 
-    <p v-if="loading && entries.length === 0" class="text-muted">Loading…</p>
-    <p v-else-if="failed && entries.length === 0" class="text-error">The audit log could not be loaded.</p>
-    <p v-else-if="entries.length === 0" class="text-muted">No entries.</p>
+    <p v-if="loading && entries.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>
+    <p v-else-if="failed && entries.length === 0" class="text-sm text-[#f06b6b]">
+      The audit log could not be loaded.
+    </p>
+    <p v-else-if="entries.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+      No entries.
+    </p>
 
-    <div v-else class="overflow-x-auto">
+    <div v-else class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
       <table class="w-full text-left text-sm">
         <caption class="sr-only">Audit entries, newest first</caption>
-        <thead class="text-muted">
+        <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
           <tr>
-            <th scope="col" class="py-2 pr-4 font-medium">When</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Actor</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Action</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Target</th>
-            <th scope="col" class="py-2 font-medium"><span class="sr-only">Details</span></th>
+            <th scope="col" class="px-4 py-2.5 font-medium">When</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Actor</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Action</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Target</th>
+            <th scope="col" class="px-4 py-2.5 text-right font-medium"><span class="sr-only">Details</span></th>
           </tr>
         </thead>
-        <tbody>
+        <tbody class="divide-y divide-[#253244]">
           <template v-for="entry in entries" :key="entry.id">
-            <tr class="border-t border-default">
-              <td class="py-2 pr-4 whitespace-nowrap"><RelativeTime :at="entry.at" /></td>
-              <td class="py-2 pr-4">{{ entry.actor }}</td>
-              <td class="py-2 pr-4 font-mono">{{ entry.action }}</td>
-              <td class="py-2 pr-4 break-all">{{ entry.target }}</td>
-              <td class="py-2 text-right">
+            <tr class="hover:bg-[#1f2c3c]/40">
+              <td class="px-4 py-2.5 whitespace-nowrap text-[#9aa7b5]"><RelativeTime :at="entry.at" /></td>
+              <td class="px-4 py-2.5 text-[#f1f4f7]">{{ entry.actor }}</td>
+              <td class="px-4 py-2.5 font-mono text-xs text-[#c9d2dc]">{{ entry.action }}</td>
+              <td class="px-4 py-2.5 text-[#c9d2dc] break-all">{{ entry.target }}</td>
+              <td class="px-4 py-2.5 text-right">
                 <button
                   type="button"
-                  class="rounded-md px-2 py-1 text-primary hover:underline focus-visible:ring-2 focus-visible:ring-primary"
+                  class="rounded-sm px-2 py-1 text-xs font-medium text-[#c9d2dc] hover:text-[#f1f4f7] hover:underline"
                   :aria-expanded="expanded.has(entry.id)"
                   :aria-controls="`audit-details-${entry.id}`"
                   :aria-label="`${expanded.has(entry.id) ? 'Hide' : 'Show'} details for entry ${entry.id}`"
@@ -109,9 +120,9 @@ function toggle(id: number) {
                 </button>
               </td>
             </tr>
-            <tr v-if="expanded.has(entry.id)" :id="`audit-details-${entry.id}`" class="bg-elevated">
-              <td colspan="5" class="p-4">
-                <pre class="overflow-x-auto text-xs">{{ JSON.stringify(entry.details, null, 2) }}</pre>
+            <tr v-if="expanded.has(entry.id)" :id="`audit-details-${entry.id}`" class="bg-[#0f1722]">
+              <td colspan="5" class="px-4 py-3">
+                <pre class="overflow-x-auto font-mono text-xs text-[#c9d2dc]">{{ JSON.stringify(entry.details, null, 2) }}</pre>
               </td>
             </tr>
           </template>
@@ -119,7 +130,7 @@ function toggle(id: number) {
       </table>
     </div>
 
-    <nav aria-label="Pages" class="flex items-center justify-between gap-4">
+    <nav aria-label="Pages" class="flex flex-wrap items-center justify-between gap-4 text-sm">
       <UButton
         label="Previous"
         variant="outline"
@@ -127,7 +138,7 @@ function toggle(id: number) {
         :disabled="page <= 1 || loading"
         @click="go(-1)"
       />
-      <p class="text-sm text-muted" aria-live="polite">Page {{ page }} of {{ pageCount }}</p>
+      <p class="text-[#8c9aa9] tabular-nums" aria-live="polite">Page {{ page }} of {{ pageCount }}</p>
       <UButton
         label="Next"
         variant="outline"

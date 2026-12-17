@@ -140,52 +140,73 @@ async function revoke() {
     revoking.value = false
   }
 }
+
+function scopeColor(scope: Scope): 'neutral' | 'success' | 'warning' {
+  if (scope === 'publish') return 'success'
+  if (scope === 'admin') return 'warning'
+  return 'neutral'
+}
 </script>
 
 <template>
-  <div class="flex flex-col gap-6">
+  <div class="flex w-full min-w-0 max-w-6xl flex-col gap-6">
     <div class="flex flex-wrap items-center justify-between gap-4">
-      <h1 class="text-2xl font-semibold">Tokens</h1>
+      <div>
+        <h1>Tokens</h1>
+        <p class="mt-1 text-sm text-[#8c9aa9]">
+          API tokens for cargo CLI logins and CI pipelines.
+        </p>
+      </div>
       <UButton label="New token" icon="i-lucide-plus" @click="openCreate" />
     </div>
 
-    <p v-if="loading && tokens.length === 0" class="text-muted">Loading…</p>
-    <p v-else-if="failed && tokens.length === 0" class="text-error">The tokens could not be loaded.</p>
-    <p v-else-if="tokens.length === 0" class="text-muted">No tokens yet.</p>
+    <p v-if="loading && tokens.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>
+    <p v-else-if="failed && tokens.length === 0" class="text-sm text-[#f06b6b]">
+      The tokens could not be loaded.
+    </p>
+    <p v-else-if="tokens.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+      No tokens yet.
+    </p>
 
-    <div v-else class="overflow-x-auto">
+    <div v-else class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
       <table class="w-full text-left text-sm">
         <caption class="sr-only">Active API tokens</caption>
-        <thead class="text-muted">
+        <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
           <tr>
-            <th scope="col" class="py-2 pr-4 font-medium">Name</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Scopes</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Created by</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Created</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Last used</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Expires</th>
-            <th scope="col" class="py-2 font-medium"><span class="sr-only">Actions</span></th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Name</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Scopes</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Created by</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Created</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Last used</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Expires</th>
+            <th scope="col" class="px-4 py-2.5 text-right font-medium"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="token in tokens" :key="token.id" class="border-t border-default">
-            <td class="py-3 pr-4 font-medium break-all">{{ token.name }}</td>
-            <td class="py-3 pr-4">
+        <tbody class="divide-y divide-[#253244]">
+          <tr v-for="token in tokens" :key="token.id" class="hover:bg-[#1f2c3c]/40">
+            <td class="px-4 py-2.5 font-medium text-[#f1f4f7] break-all">{{ token.name }}</td>
+            <td class="px-4 py-2.5">
               <div class="flex flex-wrap gap-1">
-                <UBadge v-for="scope in token.scopes" :key="scope" :label="scope" variant="subtle" />
+                <UBadge
+                  v-for="scope in token.scopes"
+                  :key="scope"
+                  :label="scope"
+                  :color="scopeColor(scope)"
+                  variant="subtle"
+                />
               </div>
             </td>
-            <td class="py-3 pr-4 break-all">{{ token.created_by ?? '—' }}</td>
-            <td class="py-3 pr-4 whitespace-nowrap"><RelativeTime :at="token.created_at" /></td>
-            <td class="py-3 pr-4 whitespace-nowrap">
+            <td class="px-4 py-2.5 text-[#c9d2dc] break-all">{{ token.created_by ?? '—' }}</td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-[#9aa7b5]"><RelativeTime :at="token.created_at" /></td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-[#9aa7b5]">
               <RelativeTime v-if="token.last_used_at" :at="token.last_used_at" />
-              <span v-else class="text-muted">Never</span>
+              <span v-else class="text-[#7d8a99]">Never</span>
             </td>
-            <td class="py-3 pr-4 whitespace-nowrap">
+            <td class="px-4 py-2.5 whitespace-nowrap text-[#9aa7b5]">
               <RelativeTime v-if="token.expires_at" :at="token.expires_at" />
-              <span v-else class="text-muted">Never</span>
+              <span v-else class="text-[#7d8a99]">Never</span>
             </td>
-            <td class="py-3 text-right">
+            <td class="px-4 py-2.5 text-right">
               <UButton
                 label="Revoke"
                 color="error"
@@ -208,12 +229,12 @@ async function revoke() {
     >
       <template #body>
         <div v-if="created" class="flex flex-col gap-4">
-          <p class="text-sm">Copy the token and store it where your tools can read it.</p>
+          <p class="text-sm text-[#c9d2dc]">Copy the token and store it where your tools can read it.</p>
           <div class="flex items-center gap-2">
-            <code class="min-w-0 flex-1 break-all rounded-md border border-default bg-elevated px-3 py-2 font-mono text-sm">{{ created.token }}</code>
+            <code class="min-w-0 flex-1 break-all rounded-md border border-[#2c3b4f] bg-[#0f1722] px-3 py-2 font-mono text-sm text-[#f1f4f7]">{{ created.token }}</code>
             <UButton label="Copy" icon="i-lucide-copy" variant="outline" color="neutral" @click="copyToken" />
           </div>
-          <p class="text-sm font-medium">This token won't be shown again.</p>
+          <p class="text-sm font-medium text-[#d9a441]">This token won't be shown again.</p>
         </div>
 
         <form v-else id="create-token" class="flex flex-col gap-5" novalidate @submit.prevent="create">
@@ -222,18 +243,18 @@ async function revoke() {
           </UFormField>
 
           <label class="flex flex-col gap-1.5">
-            <span class="text-sm font-medium">Scopes</span>
+            <span class="text-sm font-medium text-[#e8ecf0]">Scopes</span>
             <select
               v-model="scopes"
               name="scopes"
               multiple
               size="3"
-              class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary"
+              class="rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 py-2 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none"
             >
               <option v-for="scope in availableScopes" :key="scope" :value="scope">{{ scope }}</option>
             </select>
-            <span class="text-sm text-muted">Hold Ctrl or Cmd to choose more than one.</span>
-            <span v-if="scopeError" class="text-sm text-error">{{ scopeError }}</span>
+            <span class="text-xs text-[#8c9aa9]">Hold Ctrl or Cmd to choose more than one.</span>
+            <span v-if="scopeError" class="text-sm text-[#f06b6b]">{{ scopeError }}</span>
           </label>
 
           <UFormField

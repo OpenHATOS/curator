@@ -1,0 +1,577 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-17T00:41:55+00:00",
+  "title": "Design System: curator",
+  "extensions": {
+    "colorMeta": {
+      "label": {
+        "role": "primary",
+        "displayName": "Label Paper",
+        "canonical": "#e8ecf0",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "label-lit": {
+        "role": "primary",
+        "displayName": "Lit Label",
+        "canonical": "#f1f4f7",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "label-ink": {
+        "role": "primary",
+        "displayName": "Label Ink",
+        "canonical": "#0f141b",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "label-muted": {
+        "role": "primary",
+        "displayName": "Label Muted",
+        "canonical": "#39424e",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "label-subtle": {
+        "role": "primary",
+        "displayName": "Label Subtle",
+        "canonical": "#4d5764",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "label-rule": {
+        "role": "primary",
+        "displayName": "Credit Rule",
+        "canonical": "#c5ccd4",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "label-patina": {
+        "role": "secondary",
+        "displayName": "Label Patina",
+        "canonical": "#196157",
+        "tonalRamp": [
+          "#0b201e",
+          "#194540",
+          "#196157",
+          "#296860",
+          "#4f9a8f",
+          "#83c7bd",
+          "#b3dfd7",
+          "#f0f9f7"
+        ]
+      },
+      "label-amber": {
+        "role": "secondary",
+        "displayName": "Label Amber",
+        "canonical": "#855216",
+        "tonalRamp": [
+          "#341b0a",
+          "#6e4219",
+          "#855216",
+          "#a66f1a",
+          "#d9a441",
+          "#ecc05f",
+          "#f4d892",
+          "#fdf8ec"
+        ]
+      },
+      "label-red": {
+        "role": "secondary",
+        "displayName": "Label Red",
+        "canonical": "#b91c1c",
+        "tonalRamp": [
+          "#450a0a",
+          "#991b1b",
+          "#b91c1c",
+          "#c53030",
+          "#f06b6b",
+          "#fca5a5",
+          "#fecaca",
+          "#fef2f2"
+        ]
+      },
+      "wall": {
+        "role": "neutral",
+        "displayName": "Gallery Wall",
+        "canonical": "#17212e",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "chrome": {
+        "role": "neutral",
+        "displayName": "Chrome",
+        "canonical": "#0f1722",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "#121b27",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "elevated": {
+        "role": "neutral",
+        "displayName": "Elevated",
+        "canonical": "#1f2c3c",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#253244",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#2c3b4f",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Body Text",
+        "canonical": "#c9d2dc",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "text-highlighted": {
+        "role": "neutral",
+        "displayName": "Highlighted Text",
+        "canonical": "#f1f4f7",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "text-toned": {
+        "role": "neutral",
+        "displayName": "Toned Text",
+        "canonical": "#9aa7b5",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "text-muted": {
+        "role": "neutral",
+        "displayName": "Muted Text",
+        "canonical": "#8c9aa9",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "text-dimmed": {
+        "role": "neutral",
+        "displayName": "Dimmed Text",
+        "canonical": "#7d8a99",
+        "tonalRamp": [
+          "#0f1722",
+          "#121b27",
+          "#1f2c3c",
+          "#2c3b4f",
+          "#3d4d61",
+          "#8c9aa9",
+          "#c9d2dc",
+          "#f1f4f7"
+        ]
+      },
+      "patina": {
+        "role": "secondary",
+        "displayName": "Patina Teal",
+        "canonical": "#4f9a8f",
+        "tonalRamp": [
+          "#0b201e",
+          "#194540",
+          "#196157",
+          "#296860",
+          "#4f9a8f",
+          "#83c7bd",
+          "#b3dfd7",
+          "#f0f9f7"
+        ]
+      },
+      "spotlight": {
+        "role": "secondary",
+        "displayName": "Spotlight Amber",
+        "canonical": "#d9a441",
+        "tonalRamp": [
+          "#341b0a",
+          "#6e4219",
+          "#855216",
+          "#a66f1a",
+          "#d9a441",
+          "#ecc05f",
+          "#f4d892",
+          "#fdf8ec"
+        ]
+      },
+      "refusal": {
+        "role": "secondary",
+        "displayName": "Refusal Red",
+        "canonical": "#f06b6b",
+        "tonalRamp": [
+          "#450a0a",
+          "#991b1b",
+          "#b91c1c",
+          "#c53030",
+          "#f06b6b",
+          "#fca5a5",
+          "#fecaca",
+          "#fef2f2"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "The single page title."
+      },
+      "label-title": {
+        "displayName": "Label Title",
+        "purpose": "Repository name on a collection label."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section headings."
+      },
+      "subtitle": {
+        "displayName": "Subtitle",
+        "purpose": "Sub-section headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Base size for the console and tables; tabular figures."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Kind lines, state lines, inventory summary, table headers."
+      },
+      "credit": {
+        "displayName": "Credit",
+        "purpose": "The credit line under a label's hairline rule."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Audit actions, JSON details, base URLs, token values."
+      }
+    },
+    "shadows": [
+      {
+        "name": "state-halo-degraded",
+        "value": "0 0 0 4px rgba(217,164,65,0.25)",
+        "purpose": "Ring around a degraded state dot."
+      },
+      {
+        "name": "state-halo-refusing",
+        "value": "0 0 0 4px rgba(220,38,38,0.22)",
+        "purpose": "Ring around a refusing state dot."
+      },
+      {
+        "name": "drawer",
+        "value": "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)",
+        "purpose": "Mobile nav drawer only (Tailwind shadow-xl)."
+      }
+    ],
+    "focus": [
+      {
+        "name": "focus-ring",
+        "value": "outline: 2px solid #d9a441; outline-offset: 2px",
+        "purpose": "Every focus-visible element."
+      },
+      {
+        "name": "state-outline",
+        "value": "outline: 2px solid <state>; outline-offset: 3px",
+        "purpose": "Degraded (amber) or refusing (red) collection label."
+      }
+    ],
+    "motion": [
+      {
+        "name": "color-150",
+        "value": "150ms (default ease)",
+        "purpose": "Colour and border transitions on labels, buttons, nav, fields."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0.01ms",
+        "purpose": "prefers-reduced-motion collapses all animation and transition."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Collection Label",
+      "kind": "custom",
+      "refersTo": "collection-label",
+      "description": "Signature object label for a repository: title, kind line, live state line, hairline rule, credit line, state dot.",
+      "html": "<a class=\"ds-label\" href=\"#\"><span class=\"ds-dot\"></span><div class=\"ds-label-title\">private</div><div class=\"ds-label-kind\">Local collection</div><div class=\"ds-label-state\">1 crate · last publish 18 minutes ago</div><div class=\"ds-label-credit ds-permanent\">Permanent collection · private</div></a>",
+      "css": ".ds-label{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;position:relative;display:block;width:300px;border-radius:2px;background:#e8ecf0;color:#0f141b;padding:16px 18px;text-decoration:none;transition:background-color 150ms}.ds-label:hover{background:#f1f4f7}.ds-label:focus-visible{outline:2px solid #d9a441;outline-offset:2px}.ds-dot{position:absolute;top:14px;right:16px;width:9px;height:9px;border-radius:9999px;background:#4f9a8f}.ds-label-title{font-size:19px;font-weight:700;letter-spacing:-0.01em;line-height:1.25;padding-right:24px}.ds-label-kind{margin-top:4px;font-size:13px;color:#39424e}.ds-label-state{margin-top:4px;font-size:12px;color:#4d5764}.ds-label-credit{margin-top:12px;padding-top:8px;border-top:1px solid #c5ccd4;font-size:12px;color:#4d5764}.ds-permanent{font-weight:600;color:#196157}"
+    },
+    {
+      "name": "Collection Label (degraded)",
+      "kind": "custom",
+      "refersTo": "collection-label",
+      "description": "A remote cache whose upstream is failing: amber dot with halo, amber outline, amber-ink state line.",
+      "html": "<div class=\"ds-label-d\"><span class=\"ds-dot-d\"></span><div class=\"ds-t\">crates-io</div><div class=\"ds-k\">Remote cache</div><div class=\"ds-s\">Serving cache · upstream timeout</div><div class=\"ds-c\">On loan from index.crates.io</div></div>",
+      "css": ".ds-label-d{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;position:relative;width:300px;border-radius:2px;background:#e8ecf0;color:#0f141b;padding:16px 18px;outline:2px solid #d9a441;outline-offset:3px}.ds-dot-d{position:absolute;top:14px;right:16px;width:9px;height:9px;border-radius:9999px;background:#d9a441;box-shadow:0 0 0 4px rgba(217,164,65,0.25)}.ds-t{font-size:19px;font-weight:700;letter-spacing:-0.01em}.ds-k{margin-top:4px;font-size:13px;color:#39424e}.ds-s{margin-top:4px;font-size:12px;font-weight:500;color:#855216}.ds-c{margin-top:12px;padding-top:8px;border-top:1px solid #c5ccd4;font-size:12px;color:#4d5764}"
+    },
+    {
+      "name": "Crate Tag",
+      "kind": "chip",
+      "refersTo": "crate-tag",
+      "description": "Compact label for one crate in the dense crate grid and the mobile crate list.",
+      "html": "<a class=\"ds-tag\" href=\"#\"><div class=\"ds-tag-name\">serde</div><div class=\"ds-tag-ver\">1.0.230 · 317 versions</div><div class=\"ds-tag-credit\">On loan from index.crates.io</div></a>",
+      "css": ".ds-tag{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;display:block;width:220px;border-radius:2px;background:#e8ecf0;color:#0f141b;padding:10px 12px;text-decoration:none;transition:background-color 150ms}.ds-tag:hover{background:#f1f4f7}.ds-tag:focus-visible{outline:2px solid #d9a441;outline-offset:2px}.ds-tag-name{font-size:14px;font-weight:700}.ds-tag-ver{margin-top:2px;font-size:12px;color:#39424e}.ds-tag-credit{margin-top:8px;padding-top:6px;border-top:1px solid #c5ccd4;font-size:11px;color:#4d5764}"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main action of a page or form, in the light label material.",
+      "html": "<button class=\"ds-btn-primary\">New repository</button>",
+      "css": ".ds-btn-primary{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;background:#e8ecf0;color:#0f141b;border:0;border-radius:6px;padding:6px 10px;font-size:14px;font-weight:500;transition:background-color 150ms;cursor:pointer}.ds-btn-primary:hover{background:#f1f4f7}.ds-btn-primary:focus-visible{outline:2px solid #d9a441;outline-offset:2px}"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Secondary neutral action (Logout, pagination, Apply).",
+      "html": "<button class=\"ds-btn-outline\">Logout</button>",
+      "css": ".ds-btn-outline{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;background:transparent;color:#c9d2dc;border:1px solid #2c3b4f;border-radius:6px;padding:4px 8px;font-size:12px;font-weight:500;transition:background-color 150ms;cursor:pointer}.ds-btn-outline:hover{background:#1f2c3c;color:#f1f4f7}.ds-btn-outline:focus-visible{outline:2px solid #d9a441;outline-offset:2px}"
+    },
+    {
+      "name": "Destructive Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Error outline button, the only red in an ordinary screen.",
+      "html": "<button class=\"ds-btn-error\">Release name</button>",
+      "css": ".ds-btn-error{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;background:transparent;color:#f06b6b;border:1px solid rgba(240,107,107,0.5);border-radius:6px;padding:6px 10px;font-size:14px;font-weight:500;transition:background-color 150ms;cursor:pointer}.ds-btn-error:hover{background:rgba(240,107,107,0.1)}.ds-btn-error:focus-visible{outline:2px solid #d9a441;outline-offset:2px}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Wall-filled field with hairline-strong border; focus turns the border amber.",
+      "html": "<input class=\"ds-input\" placeholder=\"Filter crates…\">",
+      "css": ".ds-input{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;height:36px;width:260px;border-radius:6px;border:1px solid #2c3b4f;background:#17212e;color:#f1f4f7;padding:0 12px;font-size:14px;caret-color:#d9a441;transition:border-color 150ms}.ds-input::placeholder{color:#8c9aa9}.ds-input:focus{border-color:#d9a441;outline:none}"
+    },
+    {
+      "name": "Side Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "212px panel nav with grouped items; active item on the elevated slate.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-nav-item ds-active\" href=\"#\">Overview</a><a class=\"ds-nav-item\" href=\"#\">Crates</a><a class=\"ds-nav-item\" href=\"#\">Repositories</a><div class=\"ds-nav-group\">Access</div><a class=\"ds-nav-item\" href=\"#\">Tokens</a></nav>",
+      "css": ".ds-nav{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;display:flex;flex-direction:column;gap:2px;width:212px;background:#121b27;padding:20px 12px}.ds-nav-item{display:block;border-radius:6px;padding:6px 12px;font-size:14px;color:#9aa7b5;text-decoration:none;transition:background-color 150ms,color 150ms}.ds-nav-item:hover{background:rgba(31,44,60,0.6);color:#f1f4f7}.ds-nav-item:focus-visible{outline:2px solid #d9a441;outline-offset:2px}.ds-active{background:#1f2c3c;color:#f1f4f7;font-weight:500}.ds-nav-group{margin:16px 0 6px;padding:0 12px;font-size:11px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;color:#8c9aa9}"
+    },
+    {
+      "name": "Degraded Notice",
+      "kind": "custom",
+      "refersTo": "degraded-notice",
+      "description": "The one notice pattern for degraded state: elevated ground, faint amber border, amber alert icon, plain sentence.",
+      "html": "<div class=\"ds-notice\" role=\"status\"><svg class=\"ds-notice-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg><p><b>crates-io</b> is reporting an upstream error. Cached crates remain available; uncached lookups fail closed.</p></div>",
+      "css": ".ds-notice{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-variant-numeric: tabular-nums;display:flex;align-items:flex-start;gap:12px;max-width:560px;border-radius:2px;border:1px solid rgba(217,164,65,0.35);background:#1f2c3c;color:#e8ecf0;padding:12px 16px;font-size:14px;line-height:1.45}.ds-notice p{margin:0}.ds-notice b{color:#f1f4f7}.ds-notice-icon{flex:none;width:16px;height:16px;margin-top:2px;color:#d9a441}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Night Gallery",
+    "overview": "Curator is a collection hung on a dark wall after hours. The wall, the chrome bar and the panels are three close slates of blue-black; against them the only bright surfaces are the object labels, light cards with dark ink that name a crate or a repository, say what kind of thing it is, and end in a hairline-ruled credit line stating who holds it: \"On loan from index.crates.io\", \"Permanent collection · private\", \"Hanging order: private → crates-io\". Ownership is never a buried column; it is the caption on every object.\n\nThe console is dense and quiet. It is an operator's tool visited occasionally, late, on a large monitor, so it keeps night-vision discipline: low-luminance grounds, one light material for the things that matter, and colour reserved for state. Health is said in a plain sentence under the page title, never in KPI cards. Standard controls (Nuxt UI buttons, inputs, tables, badges) do the acting; the labels do the telling.\n\nIt is related to zorva's console by its near-black chrome bar and system sans, without copying it. It refuses the category's KPI-card dashboard, playful or cute treatments, and decorative colour.",
+    "keyCharacteristics": [
+      "Three dark grounds (wall, chrome, panel) and one light object-label material.",
+      "Every crate and repository carries a credit line under a hairline rule.",
+      "Colour means state: teal healthy or permanent, amber degraded, red refusing. Nothing else is coloured.",
+      "System sans throughout, tabular figures for every number.",
+      "Labels have near-square 2px corners; controls have 6px corners."
+    ],
+    "rules": [
+      {
+        "name": "The Spotlight Rule",
+        "body": "Amber means \"look here, something is degraded\" or \"this has focus\". It is never an action colour, a link colour, a brand accent or a badge for something that is merely important. If nothing is degraded and nothing is focused, a screen has no amber on it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Refusal Rule",
+        "body": "Red appears only when curator refuses something or when an action destroys something. Section headings such as \"Danger zone\" or \"Release this name\" stay in ink; only the destructive button is red.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Light Material Rule",
+        "body": "The light label paper is the only bright surface. Primary buttons borrow it; nothing else (no light cards, banners or panels) does.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Rule",
+        "body": "Every number is set in tabular figures. A new surface that shows counts, versions, sizes or times inherits `tabular-nums`; it never opts out.",
+        "section": "typography"
+      },
+      {
+        "name": "The Caption Order Rule",
+        "body": "A label reads top to bottom as title, kind line, optional live state line, then the hairline and the credit line. Don't reorder it or add lines above the title.",
+        "section": "typography"
+      },
+      {
+        "name": "The Lit-Not-Lifted Rule",
+        "body": "Hover brightens a label (label to label-lit) or fills a row with the elevated slate; nothing translates or casts a shadow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** give every crate and repository a credit line under a hairline rule, using the wording from `web/app/utils/credit.ts`.",
+      "**Do** hang repository labels in precedence order, not alphabetically.",
+      "**Do** state health as one plain sentence under the page title (\"cargo is safe: every source answering.\"), turning amber only when a source is failing.",
+      "**Do** use the light label paper for primary buttons and the elevated slate for hover and active fills.",
+      "**Do** set every number in tabular figures.",
+      "**Do** keep amber to degraded state, focus, caret and selection."
+    ],
+    "donts": [
+      "**Don't** use amber for actions, links, brand emphasis, or badges that are merely important.",
+      "**Don't** use red for headings or warnings; only refusals and destructive buttons are red.",
+      "**Don't** build KPI or stat cards; health is a sentence and inventory is a one-line summary.",
+      "**Don't** add a second light surface (light cards, banners, panels) beside the object labels.",
+      "**Don't** put shadows or hover lifts on labels, cards or panels.",
+      "**Don't** put kicker or eyebrow text above page titles or labels.",
+      "**Don't** repeat the remote host in a label's kind line; the credit line carries it."
+    ]
+  }
+}

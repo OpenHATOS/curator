@@ -1,23 +1,125 @@
 <script setup lang="ts">
 import { ApiError } from '~/composables/useApi'
+import type { Repo } from '~/types'
 
+const route = useRoute()
 const { me, isOwner, load, clear } = useMe()
 const api = useApi()
 const toastError = useToastError()
 
-// Audit and Settings are owner-only. Members do not see them, and the server refuses them anyway.
-const links = [
-  { label: 'Dashboard', to: '/', ownerOnly: false },
-  { label: 'Repositories', to: '/repos', ownerOnly: false },
-  { label: 'Crates', to: '/crates', ownerOnly: false },
-  { label: 'Tokens', to: '/tokens', ownerOnly: false },
-  { label: 'Settings', to: '/settings', ownerOnly: true },
-  { label: 'Setup', to: '/setup', ownerOnly: false },
-  { label: 'Audit', to: '/audit', ownerOnly: true },
-]
-const visibleLinks = computed(() => links.filter((link) => !link.ownerOnly || isOwner.value))
+const repos = ref<Repo[]>([])
+const virtualRepos = computed(() => repos.value.filter((repo) => repo.kind === 'virtual'))
+const precedenceTo = computed(() =>
+  virtualRepos.value.length === 1
+    ? `/repos/${encodeURIComponent(virtualRepos.value[0]!.name)}#members`
+    : '/repos',
+)
 
-onMounted(load)
+interface NavItem {
+  label: string
+  to: string
+  icon: string
+  ownerOnly: boolean
+}
+
+interface NavSection {
+  heading: string | null
+  items: NavItem[]
+}
+
+const sections = computed<NavSection[]>(() => [
+  {
+    heading: null,
+    items: [
+      { label: 'Overview', to: '/', icon: 'i-lucide-layout-grid', ownerOnly: false },
+      { label: 'Crates', to: '/crates', icon: 'i-lucide-package', ownerOnly: false },
+      { label: 'Repositories', to: '/repos', icon: 'i-lucide-database', ownerOnly: false },
+      { label: 'Precedence', to: precedenceTo.value, icon: 'i-lucide-list-ordered', ownerOnly: false },
+    ],
+  },
+  {
+    heading: 'Access',
+    items: [
+      { label: 'Tokens', to: '/tokens', icon: 'i-lucide-key-round', ownerOnly: false },
+      { label: 'Audit log', to: '/audit', icon: 'i-lucide-scroll-text', ownerOnly: true },
+    ],
+  },
+  {
+    heading: 'Server',
+    items: [
+      { label: 'Cargo setup', to: '/setup', icon: 'i-lucide-terminal', ownerOnly: false },
+      { label: 'Settings', to: '/settings', icon: 'i-lucide-settings', ownerOnly: true },
+    ],
+  },
+])
+
+const visibleSections = computed(() =>
+  sections.value
+    .map((section) => ({
+      heading: section.heading,
+      items: section.items.filter((item) => !item.ownerOnly || isOwner.value),
+    }))
+    .filter((section) => section.items.length > 0),
+)
+
+const mobileNavOpen = ref(false)
+const searchQuery = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const searchInput = ref<HTMLInputElement | null>(null)
+
+watch(
+  () => route.fullPath,
+  () => {
+    mobileNavOpen.value = false
+    if (route.path === '/crates') {
+      searchQuery.value = typeof route.query.q === 'string' ? route.query.q : ''
+    }
+  },
+)
+
+function isLinkActive(item: NavItem): boolean {
+  const base = item.to.split('#')[0]!
+  if (base === '/') return route.path === '/'
+  if (item.label === 'Precedence') {
+    return base !== '/repos' && route.path === base
+  }
+  const precedenceBase = precedenceTo.value.split('#')[0]!
+  if (item.label === 'Repositories' && precedenceBase !== '/repos' && route.path === precedenceBase) {
+    return false
+  }
+  return route.path === base || route.path.startsWith(`${base}/`)
+}
+
+async function submitSearch() {
+  const trimmed = searchQuery.value.trim()
+  mobileNavOpen.value = false
+  if (trimmed) {
+    await navigateTo({ path: '/crates', query: { q: trimmed } })
+  } else {
+    await navigateTo('/crates')
+  }
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    searchInput.value?.focus()
+    searchInput.value?.select()
+  } else if (event.key === 'Escape' && mobileNavOpen.value) {
+    mobileNavOpen.value = false
+  }
+}
+
+onMounted(() => {
+  load()
+  api.get<Repo[]>('/api/v1/admin/repos').then((list) => {
+    repos.value = list
+  }).catch(() => {})
+  window.addEventListener('keydown', onGlobalKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+})
 
 async function logout() {
   try {
@@ -35,30 +137,170 @@ async function logout() {
 </script>
 
 <template>
-  <div class="flex min-h-screen">
-    <aside class="flex w-56 shrink-0 flex-col gap-4 border-r border-default p-4">
-      <p class="text-lg font-semibold">Curator</p>
-      <nav aria-label="Main" class="flex flex-col gap-1">
-        <NuxtLink
-          v-for="link in visibleLinks"
-          :key="link.to"
-          :to="link.to"
-          class="rounded-md px-3 py-2 text-sm hover:bg-elevated focus-visible:ring-2 focus-visible:ring-primary"
-          active-class="bg-elevated font-medium"
-        >
-          {{ link.label }}
-        </NuxtLink>
-      </nav>
-      <div class="mt-auto flex flex-col gap-2 text-sm">
-        <div v-if="me" class="flex flex-col gap-1">
-          <p class="truncate text-muted">Signed in as {{ me.username }}</p>
-          <p class="text-muted">Role: {{ me.role }}</p>
+  <div class="flex min-h-screen flex-col bg-[#17212e] text-[#c9d2dc]">
+    <header class="sticky top-0 z-30 flex h-[52px] shrink-0 items-center gap-3 border-b border-[#253244] bg-[#0f1722] px-4 lg:px-6">
+      <button
+        type="button"
+        class="inline-flex size-8 items-center justify-center rounded-md text-[#9aa7b5] transition-colors duration-150 hover:bg-[#1f2c3c] hover:text-[#f1f4f7] md:hidden"
+        aria-label="Toggle navigation menu"
+        :aria-expanded="mobileNavOpen"
+        aria-controls="mobile-nav-drawer"
+        @click="mobileNavOpen = !mobileNavOpen"
+      >
+        <UIcon :name="mobileNavOpen ? 'i-lucide-x' : 'i-lucide-menu'" class="size-4" />
+      </button>
+
+      <NuxtLink
+        to="/"
+        class="flex shrink-0 items-baseline gap-2 rounded-sm text-[#f1f4f7] no-underline"
+      >
+        <span class="text-[17px] font-bold tracking-[0.01em]">curator</span>
+        <span class="hidden text-xs font-medium text-[#8c9aa9] sm:inline">OpenHATOS</span>
+      </NuxtLink>
+
+      <form
+        role="search"
+        aria-label="Find a crate"
+        class="ml-auto hidden items-center sm:flex"
+        @submit.prevent="submitSearch"
+      >
+        <div class="relative flex items-center">
+          <UIcon
+            name="i-lucide-search"
+            class="pointer-events-none absolute left-2.5 size-3.5 text-[#8c9aa9]"
+            aria-hidden="true"
+          />
+          <input
+            ref="searchInput"
+            v-model="searchQuery"
+            type="search"
+            name="global_q"
+            aria-label="Find a crate"
+            placeholder="Find a crate…"
+            autocomplete="off"
+            class="h-8 w-56 rounded-md border border-[#2c3b4f] bg-[#121b27] pr-10 pl-8 text-[13px] text-[#f1f4f7] placeholder:text-[#8c9aa9] focus:border-[#d9a441] focus:outline-none md:w-72 lg:w-88"
+          >
+          <kbd
+            aria-hidden="true"
+            class="pointer-events-none absolute right-2 rounded border border-[#2c3b4f] px-1 py-0.5 font-sans text-[10px] leading-none text-[#8c9aa9]"
+          >
+            ⌘K
+          </kbd>
         </div>
-        <UButton label="Logout" variant="outline" color="neutral" @click="logout" />
+      </form>
+
+      <div class="ml-auto flex items-center gap-3 sm:ml-4">
+        <div
+          v-if="me"
+          data-testid="identity-badge"
+          class="flex items-center gap-1.5 text-[13px] text-[#9aa7b5]"
+        >
+          <span class="max-w-28 truncate font-semibold text-[#e8ecf0] sm:max-w-none">{{ me.username }}</span>
+          <span aria-hidden="true" class="text-[#6b7a8a]">·</span>
+          <span>{{ me.role }}</span>
+        </div>
+
+        <UButton
+          label="Logout"
+          icon="i-lucide-log-out"
+          variant="outline"
+          color="neutral"
+          size="xs"
+          @click="logout"
+        />
       </div>
-    </aside>
-    <main class="min-w-0 flex-1 p-6">
-      <slot />
-    </main>
+    </header>
+
+    <div class="flex min-h-0 w-full min-w-0 flex-1">
+      <aside class="hidden w-[212px] shrink-0 flex-col border-r border-[#253244] bg-[#121b27] px-3 py-5 md:flex">
+        <nav aria-label="Main" class="flex flex-col gap-0.5">
+          <template v-for="(section, sIdx) in visibleSections" :key="section.heading ?? sIdx">
+            <div
+              v-if="section.heading"
+              class="mt-4 mb-1.5 px-3 text-[11px] font-medium tracking-[0.08em] text-[#8b99a8] uppercase"
+            >
+              {{ section.heading }}
+            </div>
+            <NuxtLink
+              v-for="link in section.items"
+              :key="link.label"
+              :to="link.to"
+              class="flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm transition-colors duration-150"
+              :class="
+                isLinkActive(link)
+                  ? 'bg-[#1f2c3c] font-medium text-[#f1f4f7]'
+                  : 'text-[#9aa7b5] hover:bg-[#1f2c3c]/60 hover:text-[#f1f4f7]'
+              "
+            >
+              <UIcon :name="link.icon" class="size-4 shrink-0" aria-hidden="true" />
+              <span>{{ link.label }}</span>
+            </NuxtLink>
+          </template>
+        </nav>
+      </aside>
+
+      <!-- Mobile drawer (< 768px) -->
+      <div
+        v-if="mobileNavOpen"
+        id="mobile-nav-drawer"
+        class="fixed inset-x-0 top-[52px] bottom-0 z-40 flex md:hidden"
+      >
+        <div class="flex w-64 max-w-[85vw] flex-col gap-4 overflow-y-auto border-r border-[#253244] bg-[#121b27] px-3 py-4 shadow-xl">
+          <form role="search" aria-label="Find a crate" class="sm:hidden" @submit.prevent="submitSearch">
+            <div class="relative flex items-center">
+              <UIcon
+                name="i-lucide-search"
+                class="pointer-events-none absolute left-2.5 size-3.5 text-[#8c9aa9]"
+                aria-hidden="true"
+              />
+              <input
+                v-model="searchQuery"
+                type="search"
+                name="mobile_q"
+                aria-label="Find a crate"
+                placeholder="Find a crate…"
+                autocomplete="off"
+                class="h-9 w-full rounded-md border border-[#2c3b4f] bg-[#17212e] pr-3 pl-8 text-sm text-[#f1f4f7] placeholder:text-[#8c9aa9] focus:border-[#d9a441] focus:outline-none"
+              >
+            </div>
+          </form>
+
+          <nav aria-label="Mobile navigation" class="flex flex-col gap-0.5">
+            <template v-for="(section, sIdx) in visibleSections" :key="section.heading ?? sIdx">
+              <div
+                v-if="section.heading"
+                class="mt-4 mb-1.5 px-3 text-[11px] font-medium tracking-[0.08em] text-[#8b99a8] uppercase"
+              >
+                {{ section.heading }}
+              </div>
+              <NuxtLink
+                v-for="link in section.items"
+                :key="link.label"
+                :to="link.to"
+                class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors duration-150"
+                :class="
+                  isLinkActive(link)
+                    ? 'bg-[#1f2c3c] font-medium text-[#f1f4f7]'
+                    : 'text-[#9aa7b5] hover:bg-[#1f2c3c]/60 hover:text-[#f1f4f7]'
+                "
+              >
+                <UIcon :name="link.icon" class="size-4 shrink-0" aria-hidden="true" />
+                <span>{{ link.label }}</span>
+              </NuxtLink>
+            </template>
+          </nav>
+        </div>
+        <button
+          type="button"
+          class="flex-1 bg-black/50"
+          aria-label="Close navigation menu"
+          @click="mobileNavOpen = false"
+        />
+      </div>
+
+      <main class="min-w-0 flex-1 overflow-x-clip px-4 py-6 sm:px-6 lg:px-9 lg:py-7">
+        <slot />
+      </main>
+    </div>
   </div>
 </template>

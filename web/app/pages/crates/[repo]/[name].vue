@@ -64,15 +64,15 @@ const isTombstone = computed(
 
 interface Badge {
   label: string
-  color: 'error' | 'warning' | 'info'
+  color: 'error' | 'warning' | 'success'
 }
 
-/** The yanked badge for a version, or null when the version is not yanked. */
+/** The yanked badge for a version, or null when the version is not yanked and not overridden. */
 function yankBadge(version: CrateVersion): Badge | null {
   if (version.yank_override !== undefined && version.yank_override !== null) {
     return version.yanked
       ? { label: 'yanked (override)', color: 'error' }
-      : { label: 'available (override)', color: 'info' }
+      : { label: 'available (override)', color: 'success' }
   }
   if (version.yanked && version.upstream_yanked) return { label: 'upstream yanked', color: 'warning' }
   if (version.yanked) return { label: 'yanked', color: 'error' }
@@ -164,61 +164,81 @@ async function releaseName() {
 </script>
 
 <template>
-  <p v-if="loading && !detail" class="text-muted">Loading…</p>
-  <p v-else-if="failed || !repo || !detail" class="text-error">This crate could not be loaded.</p>
-  <div v-else class="flex max-w-5xl flex-col gap-8">
-    <div>
-      <NuxtLink :to="browseHref" class="text-sm text-muted hover:underline">← Crates</NuxtLink>
-      <h1 ref="heading" tabindex="-1" class="mt-2 text-2xl font-semibold break-all focus:outline-none">{{ crateName }}</h1>
-      <p class="mt-1 text-sm text-muted">
-        In
-        <NuxtLink
-          :to="`/repos/${encodeURIComponent(repoName)}`"
-          class="hover:underline"
-        >{{ repoName }}</NuxtLink>
-        <template v-if="detail.repo !== repoName">, served by {{ detail.repo }}</template>
+  <p v-if="loading && !detail" class="text-sm text-[#8c9aa9]">Loading…</p>
+  <p v-else-if="failed || !repo || !detail" class="text-sm text-[#f06b6b]">
+    This crate could not be loaded.
+  </p>
+  <div v-else class="flex max-w-5xl flex-col gap-7">
+    <div class="flex flex-col gap-4">
+      <div>
+        <NuxtLink :to="browseHref" class="inline-flex items-center gap-1.5 text-sm text-[#8c9aa9] hover:text-[#f1f4f7] hover:underline">
+          <UIcon name="i-lucide-arrow-left" class="size-3.5" aria-hidden="true" />
+          <span>Crates</span>
+        </NuxtLink>
+        <h1 ref="heading" tabindex="-1" class="mt-2 break-all focus:outline-none">
+          {{ displayName }}
+        </h1>
+      </div>
+
+      <div class="max-w-md">
+        <CollectionLabel
+          :title="repo.name"
+          :kind-line="`${repoKindLabel(repo.kind)} · ${detail.versions.length} ${detail.versions.length === 1 ? 'version' : 'versions'}`"
+          :credit-line="repoCreditLine(repo)"
+          :permanent="repo.kind === 'local'"
+          :to="`/repos/${encodeURIComponent(repo.name)}`"
+          compact
+        />
+      </div>
+    </div>
+
+    <div
+      v-if="isTombstone"
+      role="status"
+      class="flex items-start gap-3 rounded-[2px] border border-[#2c3b4f] bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
+    >
+      <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-[#9aa7b5]" aria-hidden="true" />
+      <p>
+        This name is reserved by {{ detail.repo }} with no versions. Release the name to let
+        lower-precedence repositories serve it.
       </p>
     </div>
 
-    <p
-      v-if="isTombstone"
-      role="status"
-      class="rounded-md border border-default bg-elevated p-4 text-sm"
-    >
-      This name is reserved by {{ detail.repo }} with no versions. Release the name to let
-      lower-precedence repositories serve it.
-    </p>
-
-    <div v-if="detail.versions.length > 0" class="overflow-x-auto">
+    <div v-if="detail.versions.length > 0" class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
       <table ref="versionsTable" tabindex="-1" class="w-full text-left text-sm focus:outline-none">
         <caption class="sr-only">Versions of {{ crateName }}</caption>
-        <thead class="text-muted">
+        <thead class="hidden border-b border-[#253244] text-xs text-[#8c9aa9] sm:table-header-group">
           <tr>
-            <th scope="col" class="py-2 pr-4 font-medium">Version</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Yanked</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Cached</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Checksum</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Fetched / published</th>
-            <th v-if="canEdit" scope="col" class="py-2 font-medium">
+            <th scope="col" class="px-4 py-2.5 font-medium">Version</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">State</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Cached</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Checksum</th>
+            <th scope="col" class="px-4 py-2.5 font-medium">Fetched / published</th>
+            <th v-if="canEdit" scope="col" class="px-4 py-2.5 text-right font-medium">
               <span class="sr-only">Actions</span>
             </th>
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="version in detail.versions" :key="version.version" class="border-t border-default">
-            <td class="py-3 pr-4 font-mono">{{ version.version }}</td>
-            <td class="py-3 pr-4">
+        <tbody class="divide-y divide-[#253244]">
+          <tr
+            v-for="version in detail.versions"
+            :key="version.version"
+            class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3 hover:bg-[#1f2c3c]/40 sm:table-row sm:p-0"
+          >
+            <td class="block font-mono text-xs font-medium text-[#f1f4f7] sm:table-cell sm:px-4 sm:py-2.5">{{ version.version }}</td>
+            <td class="block justify-self-end sm:table-cell sm:px-4 sm:py-2.5">
               <UBadge
                 v-if="yankBadge(version)"
                 :label="yankBadge(version)!.label"
                 :color="yankBadge(version)!.color"
                 variant="subtle"
               />
+              <span v-else class="text-xs text-[#7d8a99]">—</span>
             </td>
-            <td class="py-3 pr-4">{{ version.cached ? 'yes' : 'no' }}</td>
-            <td class="py-3 pr-4">
+            <td class="hidden text-[#c9d2dc] sm:table-cell sm:px-4 sm:py-2.5">{{ version.cached ? 'yes' : 'no' }}</td>
+            <td class="block min-w-0 sm:table-cell sm:px-4 sm:py-2.5">
               <div class="flex items-center gap-2">
-                <code class="font-mono" :title="version.cksum">{{ shortChecksum(version.cksum) }}</code>
+                <code class="font-mono text-xs text-[#c9d2dc]" :title="version.cksum">{{ shortChecksum(version.cksum) }}</code>
                 <UButton
                   icon="i-lucide-copy"
                   size="xs"
@@ -229,12 +249,12 @@ async function releaseName() {
                 />
               </div>
             </td>
-            <td class="py-3 pr-4 whitespace-nowrap">
+            <td class="hidden whitespace-nowrap text-xs text-[#9aa7b5] sm:table-cell sm:px-4 sm:py-2.5">
               <div v-if="version.published_at">Published <RelativeTime :at="version.published_at" /></div>
               <div v-if="version.fetched_at">Fetched <RelativeTime :at="version.fetched_at" /></div>
-              <div v-if="!version.published_at && !version.fetched_at" class="text-muted">—</div>
+              <div v-if="!version.published_at && !version.fetched_at" class="text-[#7d8a99]">—</div>
             </td>
-            <td v-if="canEdit" class="py-3 text-right">
+            <td v-if="canEdit" class="block justify-self-end sm:table-cell sm:px-4 sm:py-2.5 sm:text-right">
               <UDropdownMenu v-if="repo.kind === 'remote'" :items="overrideItems(version)">
                 <UButton
                   :id="`override-${version.version}`"
@@ -264,13 +284,13 @@ async function releaseName() {
     <section
       v-if="repo.kind === 'local' && isOwner"
       aria-labelledby="danger-heading"
-      class="flex flex-col gap-3 border-t border-default pt-6"
+      class="flex flex-col gap-3 border-t border-[#253244] pt-6"
     >
-      <h2 id="danger-heading" class="font-semibold text-error">Crate name</h2>
-      <p v-if="isTombstone" class="text-sm text-muted">
+      <h2 id="danger-heading">Release this name</h2>
+      <p v-if="isTombstone" class="text-sm text-[#8c9aa9]">
         The name is free of versions. Releasing it lets lower-precedence repositories serve it.
       </p>
-      <p v-else class="text-sm text-muted">Delete every version to release this name.</p>
+      <p v-else class="text-sm text-[#8c9aa9]">Delete every version to release this name.</p>
       <div v-if="isTombstone">
         <UButton label="Release name" color="error" variant="outline" @click="releaseOpen = true" />
       </div>

@@ -29,9 +29,17 @@ async function create(payload: CreateRepo | UpdateRepo) {
 <template>
   <div v-if="isOwner" class="flex max-w-xl flex-col gap-6">
     <div>
-      <NuxtLink to="/repos" class="text-sm text-muted hover:underline">← Repositories</NuxtLink>
-      <h1 class="mt-2 text-2xl font-semibold">New repository</h1>
+      <NuxtLink
+        to="/repos"
+        class="inline-flex items-center gap-1.5 text-sm text-[#8c9aa9] hover:text-[#f1f4f7] hover:underline"
+      >
+        <UIcon name="i-lucide-arrow-left" class="size-3.5" aria-hidden="true" />
+        <span>Repositories</span>
+      </NuxtLink>
+      <h1 class="mt-2">New repository</h1>
     </div>
-    <RepoForm mode="create" :pending="pending" @submit="create" />
+    <div class="rounded-md border border-[#253244] bg-[#121b27] p-5">
+      <RepoForm mode="create" :pending="pending" @submit="create" />
+    </div>
   </div>
 </template>

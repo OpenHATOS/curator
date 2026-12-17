@@ -42,8 +42,27 @@ const headline = computed(() => {
   return `${found.crate_name}: Not found`
 })
 
+const decisionReason = computed(() => {
+  const found = result.value
+  if (!found) return ''
+  if (found.fail_closed) {
+    return 'Resolution stopped because an upstream source was unavailable. Curator refuses rather than guessing from a lower-precedence source.'
+  }
+  if (found.owner) {
+    return `${found.owner} is the highest source in hanging order that holds ${found.crate_name}.`
+  }
+  return 'Every source in hanging order was checked and none holds this crate name.'
+})
+
 function stateLabel(state: string): string {
   return state === 'not_checked' ? 'not checked' : state
+}
+
+function stateWhy(state: string): string {
+  if (state === 'owns') return 'Owns this name — resolution stops here'
+  if (state === 'absent') return 'Does not hold this name — passed to next source'
+  if (state === 'unavailable') return 'Source unreachable — resolution fails closed'
+  return 'Skipped because an earlier source already decided'
 }
 
 function stateColor(state: string): 'success' | 'error' | 'neutral' {
@@ -76,39 +95,70 @@ async function explain() {
 </script>
 
 <template>
-  <section aria-labelledby="explain-heading" class="flex flex-col gap-4">
-    <h2 id="explain-heading" class="font-semibold">Which member serves a crate?</h2>
+  <section aria-labelledby="explain-heading" class="flex flex-col gap-4 rounded-md border border-[#253244] bg-[#121b27] p-5">
+    <h2 id="explain-heading">Which member serves a crate?</h2>
 
     <form class="flex flex-wrap items-end gap-3" novalidate @submit.prevent="explain">
-      <UFormField label="Crate name" name="crate" class="min-w-64">
-        <UInput v-model="crateName" name="crate" class="w-full" autocomplete="off" spellcheck="false" />
+      <UFormField label="Crate name" name="crate" class="min-w-64 flex-1 sm:flex-initial">
+        <UInput v-model="crateName" name="crate" placeholder="e.g. serde" class="w-full" autocomplete="off" spellcheck="false" />
       </UFormField>
       <UButton type="submit" label="Explain" :loading="pending" />
     </form>
 
     <template v-if="result">
-      <p role="status" class="text-lg font-semibold">{{ headline }}</p>
-      <ol class="flex flex-col gap-2">
-        <li
-          v-for="row in rows"
-          :key="row.member"
-          :data-member="row.member"
-          class="flex items-center gap-3 rounded-md border border-default px-3 py-2"
-        >
-          <span class="min-w-0 flex-1 break-all">{{ row.member }}</span>
-          <UBadge
-            :label="stateLabel(row.state)"
-            :color="stateColor(row.state)"
-            variant="subtle"
-          />
-        </li>
-      </ol>
-      <UAlert
+      <!-- Decision 1: which collection holds the name -->
+      <div
+        class="rounded-[2px] border px-4 py-3"
+        :class="
+          result.fail_closed
+            ? 'border-[#f06b6b]/40 bg-[#1f2c3c]'
+            : result.owner
+              ? 'border-[#4f9a8f]/40 bg-[#1f2c3c]'
+              : 'border-[#2c3b4f] bg-[#17212e]'
+        "
+      >
+        <p role="status" class="text-base font-semibold text-[#f1f4f7]">{{ headline }}</p>
+        <p class="mt-1 text-sm text-[#c9d2dc]">{{ decisionReason }}</p>
+      </div>
+
+      <!-- Decision 2: why, in hanging order -->
+      <div class="flex flex-col gap-2">
+        <h3 class="text-xs font-medium tracking-[0.04em] text-[#8c9aa9] uppercase">Check order</h3>
+        <ol class="flex flex-col gap-2">
+          <li
+            v-for="(row, index) in rows"
+            :key="row.member"
+            :data-member="row.member"
+            class="flex items-center justify-between gap-3 rounded-md border border-[#253244] bg-[#17212e] px-3.5 py-2.5"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex items-baseline gap-2">
+                <span class="text-xs text-[#8c9aa9] tabular-nums">{{ index + 1 }}.</span>
+                <span class="font-medium text-[#f1f4f7] break-all">{{ row.member }}</span>
+              </div>
+              <p class="mt-0.5 text-xs text-[#8c9aa9]">{{ stateWhy(row.state) }}</p>
+            </div>
+            <UBadge
+              :label="stateLabel(row.state)"
+              :color="stateColor(row.state)"
+              variant="subtle"
+            />
+          </li>
+        </ol>
+      </div>
+
+      <div
         v-if="result.multiple_members_have_name"
-        color="warning"
-        variant="subtle"
-        title="More than one member has this crate name. The member higher in the order is served."
-      />
+        role="status"
+        class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/35 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
+      >
+        <UIcon
+          name="i-lucide-triangle-alert"
+          class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
+          aria-hidden="true"
+        />
+        <span>More than one member has this crate name. The member higher in the order is served.</span>
+      </div>
     </template>
   </section>
 </template>

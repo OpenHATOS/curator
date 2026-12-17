@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import type { Repo } from '~/types'
+import type { AuditEntry, PageAuditEntry, Repo, Stats, UpstreamHealth } from '~/types'
 
 const api = useApi()
 const toastError = useToastError()
 const { isOwner, load: loadMe } = useMe()
 
 const repos = ref<Repo[]>([])
+const upstreams = ref<UpstreamHealth[]>([])
+const localCrateCounts = ref(new Map<string, number>())
+const audit = ref<AuditEntry[]>([])
 const loading = ref(true)
 const failed = ref(false)
 
@@ -13,11 +16,24 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
-    const [, fetchedRepos] = await Promise.all([
-      loadMe(),
-      api.get<Repo[]>('/api/v1/admin/repos'),
+    await loadMe()
+    const reposPromise = api.get<Repo[]>('/api/v1/admin/repos')
+    const countsPromise = reposPromise
+      .then((list) => fetchLocalCrateCounts(api.get, list))
+      .catch(() => new Map<string, number>())
+    const auditPromise = isOwner.value
+      ? api.get<PageAuditEntry>('/api/v1/admin/audit?action=crate.publish&per_page=20').catch(() => null)
+      : Promise.resolve(null)
+    const [fetchedRepos, stats, nextCounts, auditPage] = await Promise.all([
+      reposPromise,
+      api.get<Stats>('/api/v1/admin/stats').catch(() => null),
+      countsPromise,
+      auditPromise,
     ])
     repos.value = fetchedRepos
+    upstreams.value = stats?.upstreams ?? []
+    localCrateCounts.value = nextCounts
+    audit.value = auditPage?.items ?? []
   } catch (err) {
     failed.value = true
     toastError(err)
@@ -28,55 +44,58 @@ async function load() {
 
 onMounted(load)
 
-const kindColor = { remote: 'info', local: 'success', virtual: 'warning' } as const
+const upstreamByRepo = computed(() => {
+  const map = new Map<string, UpstreamHealth>()
+  for (const entry of upstreams.value) map.set(entry.repo, entry)
+  return map
+})
 
-function summary(repo: Repo): string {
-  if (repo.kind === 'remote') return repo.remote?.upstream_index_url ?? ''
-  if (repo.kind === 'virtual') return repo.members.length > 0 ? repo.members.join(' → ') : 'No members yet'
-  return ''
+const orderedRepos = computed(() => sortReposByPrecedence(repos.value))
+const publishByRepo = computed(() =>
+  isOwner.value ? latestPublishByRepo(audit.value) : new Map<string, string>(),
+)
+
+function stateLineFor(repo: Repo): string {
+  return repoLabelStateLine(repo, {
+    upstreamByRepo: upstreamByRepo.value,
+    localCrateCounts: localCrateCounts.value,
+    lastPublishByRepo: publishByRepo.value,
+  })
 }
 </script>
 
 <template>
-  <div class="flex flex-col gap-6">
+  <div class="flex max-w-6xl flex-col gap-6">
     <div class="flex flex-wrap items-center justify-between gap-4">
-      <h1 class="text-2xl font-semibold">Repositories</h1>
+      <div>
+        <h1>Repositories</h1>
+        <p class="mt-1 text-sm text-[#8c9aa9]">
+          Local collections, pull-through caches, and virtual registries that resolve crate names.
+        </p>
+      </div>
       <UButton v-if="isOwner" to="/repos/new" label="New repository" icon="i-lucide-plus" />
     </div>
 
-    <p v-if="loading && repos.length === 0" class="text-muted">Loading…</p>
-    <p v-else-if="failed && repos.length === 0" class="text-error">The repositories could not be loaded.</p>
-    <p v-else-if="!loading && repos.length === 0" class="text-muted">No repositories yet.</p>
+    <p v-if="loading && repos.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>
+    <p v-else-if="failed && repos.length === 0" class="text-sm text-[#f06b6b]">
+      The repositories could not be loaded.
+    </p>
+    <p v-else-if="!loading && repos.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+      No repositories yet.
+    </p>
 
-    <div v-else class="overflow-x-auto">
-      <table class="w-full text-left text-sm">
-        <caption class="sr-only">All repositories, by name</caption>
-        <thead class="text-muted">
-          <tr>
-            <th scope="col" class="py-2 pr-4 font-medium">Name</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Kind</th>
-            <th scope="col" class="py-2 pr-4 font-medium">Details</th>
-            <th scope="col" class="py-2 font-medium">Created</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="repo in repos" :key="repo.name" class="border-t border-default">
-            <td class="py-3 pr-4">
-              <NuxtLink
-                :to="`/repos/${encodeURIComponent(repo.name)}`"
-                class="font-medium hover:underline focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                {{ repo.name }}
-              </NuxtLink>
-            </td>
-            <td class="py-3 pr-4">
-              <UBadge :label="repo.kind" :color="kindColor[repo.kind]" variant="subtle" />
-            </td>
-            <td class="py-3 pr-4 break-all text-muted">{{ summary(repo) }}</td>
-            <td class="py-3 whitespace-nowrap"><RelativeTime :at="repo.created_at" /></td>
-          </tr>
-        </tbody>
-      </table>
+    <div v-else class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <CollectionLabel
+        v-for="repo in orderedRepos"
+        :key="repo.name"
+        :title="repo.name"
+        :kind-line="repoLabelKindLine(repo)"
+        :credit-line="repoCreditLine(repo)"
+        :state="repoLabelState(repo, upstreamByRepo)"
+        :state-label="stateLineFor(repo)"
+        :permanent="repo.kind === 'local'"
+        :to="`/repos/${encodeURIComponent(repo.name)}`"
+      />
     </div>
   </div>
 </template>

@@ -84,36 +84,38 @@ async function copy(text: string, label: string) {
 </script>
 
 <template>
-  <div class="flex max-w-3xl flex-col gap-8">
+  <div class="flex max-w-3xl flex-col gap-7">
     <div>
-      <h1 class="text-2xl font-semibold">Setup</h1>
-      <p class="mt-1 text-sm text-muted">
+      <h1>Cargo setup</h1>
+      <p class="mt-1 text-sm text-[#8c9aa9]">
         Add this to a project so cargo uses a virtual repo from curator.
       </p>
     </div>
 
-    <p v-if="loading" class="text-muted">Loading…</p>
-    <p v-else-if="failed" class="text-error">The setup details could not be loaded.</p>
+    <p v-if="loading" class="text-sm text-[#8c9aa9]">Loading…</p>
+    <p v-else-if="failed" class="text-sm text-[#f06b6b]">The setup details could not be loaded.</p>
 
     <template v-else>
-      <p v-if="virtualRepos.length === 0" class="text-muted">
+      <p v-if="virtualRepos.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
         There are no virtual repositories yet.
-        <NuxtLink to="/repos/new" class="underline focus-visible:ring-2 focus-visible:ring-primary">
+        <NuxtLink to="/repos/new" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">
           Create one
         </NuxtLink>
         first.
       </p>
 
-      <form v-else class="grid gap-4 sm:grid-cols-2" novalidate @submit.prevent>
+      <form v-else class="grid gap-4 rounded-md border border-[#253244] bg-[#121b27] p-4 sm:grid-cols-2" novalidate @submit.prevent>
         <label class="flex flex-col gap-1.5">
-          <span class="text-sm font-medium">Virtual repository</span>
-          <select
-            v-model="virtualRepo"
-            name="virtual_repo"
-            class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            <option v-for="repo in virtualRepos" :key="repo" :value="repo">{{ repo }}</option>
-          </select>
+          <span class="text-sm font-medium text-[#e8ecf0]">Virtual repository</span>
+          <SelectWrap>
+            <select
+              v-model="virtualRepo"
+              name="virtual_repo"
+              class="gallery-select"
+            >
+              <option v-for="repo in virtualRepos" :key="repo" :value="repo">{{ repo }}</option>
+            </select>
+          </SelectWrap>
         </label>
         <UFormField label="Registry name" name="registry_name" :error="registryError || undefined">
           <UInput v-model="registryName" name="registry_name" class="w-full" autocomplete="off" />
@@ -121,13 +123,13 @@ async function copy(text: string, label: string) {
       </form>
 
       <template v-if="virtualRepos.length > 0 && !registryError">
-        <p class="text-sm text-muted">
-          Base URL: <span class="font-mono break-all">{{ base }}</span>
+        <p class="text-sm text-[#8c9aa9]">
+          Base URL: <span class="font-mono text-[#e8ecf0] break-all">{{ base }}</span>
         </p>
 
         <section aria-labelledby="config-heading" class="flex flex-col gap-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="config-heading" class="font-semibold">.cargo/config.toml</h2>
+            <h2 id="config-heading" class="font-mono text-sm">.cargo/config.toml</h2>
             <UButton
               label="Copy"
               aria-label="Copy the cargo config"
@@ -138,12 +140,12 @@ async function copy(text: string, label: string) {
               @click="copy(snippet.config, 'Config')"
             />
           </div>
-          <pre class="overflow-x-auto rounded-md border border-default bg-elevated p-4 text-sm"><code>{{ snippet.config }}</code></pre>
+          <pre class="overflow-x-auto rounded-md border border-[#253244] bg-[#0f1722] p-4 font-mono text-sm text-[#e8ecf0]"><code>{{ snippet.config }}</code></pre>
         </section>
 
         <section aria-labelledby="login-heading" class="flex flex-col gap-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="login-heading" class="font-semibold">Log in</h2>
+            <h2 id="login-heading">Log in</h2>
             <UButton
               label="Copy"
               aria-label="Copy the login command"
@@ -154,15 +156,16 @@ async function copy(text: string, label: string) {
               @click="copy(snippet.login, 'Login command')"
             />
           </div>
-          <pre class="overflow-x-auto rounded-md border border-default bg-elevated p-4 text-sm"><code>{{ snippet.login }}</code></pre>
+          <pre class="overflow-x-auto rounded-md border border-[#253244] bg-[#0f1722] p-4 font-mono text-sm text-[#e8ecf0]"><code>{{ snippet.login }}</code></pre>
         </section>
 
-        <ul class="flex list-disc flex-col gap-1 pl-5 text-sm text-muted">
+        <ul class="flex list-disc flex-col gap-1 pl-5 text-sm text-[#8c9aa9]">
           <li v-for="note in snippet.notes" :key="note">{{ note }}</li>
         </ul>
 
-        <p class="text-sm">
-          For CI, <NuxtLink to="/tokens?create=read" class="underline focus-visible:ring-2 focus-visible:ring-primary">create a read token</NuxtLink>.
+        <p class="text-sm text-[#c9d2dc]">
+          For CI,
+          <NuxtLink to="/tokens?create=read" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">create a read token</NuxtLink>.
         </p>
       </template>
     </template>

@@ -115,6 +115,16 @@ describe('login page', () => {
     expect(disclosure.attributes('open')).toBeUndefined()
   })
 
+  it('password_form_renders_directly_without_disclosure_when_github_is_disabled', async () => {
+    registerMethods(false, true)
+
+    const wrapper = await mountSuspended(LoginPage, { route: '/login' })
+
+    await vi.waitFor(() => expect(wrapper.find('input[name="password"]').exists()).toBe(true))
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Sign in with the admin password')
+  })
+
   it('expired_reason_message', async () => {
     registerMethods(false, true)
 

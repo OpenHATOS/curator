@@ -61,68 +61,97 @@ async function submit() {
 </script>
 
 <template>
-  <main class="flex min-h-screen items-center justify-center p-6">
-    <UCard class="w-full max-w-sm">
-      <template #header>
-        <h1 class="text-xl font-semibold">Sign in to Curator</h1>
-      </template>
-      <div class="flex flex-col gap-4">
-        <UAlert
-          v-if="expired"
-          color="warning"
-          variant="subtle"
-          title="Your session ended. Sign in again."
-          role="status"
-        />
+  <main class="flex min-h-screen items-center justify-center bg-[#17212e] p-6">
+    <div class="w-full max-w-sm rounded-[2px] bg-[#e8ecf0] p-6 text-[#0f141b] shadow-[0_20px_48px_rgba(7,12,18,0.5)]">
+      <div>
+        <h1 class="text-[1.375rem] font-bold tracking-[-0.01em] text-[#0f141b]">Sign in to curator</h1>
+        <p class="mt-1 text-[13px] text-[#39424e]">OpenHATOS cargo registry</p>
+      </div>
 
-        <p v-if="methods === null && !methodsFailed" class="text-sm text-muted">Loading…</p>
-        <p v-if="noMethods" class="text-sm text-error">
+      <div class="mt-4 flex flex-col gap-4 border-t border-[#c5ccd4] pt-4">
+        <div
+          v-if="expired"
+          role="status"
+          class="flex items-start gap-2.5 rounded-[2px] border border-[#d9a441]/50 bg-[#fef3c7] px-3 py-2.5 text-sm text-[#78350f]"
+        >
+          <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-[#92400e]" aria-hidden="true" />
+          <span>Your session ended. Sign in again.</span>
+        </div>
+
+        <p v-if="methods === null && !methodsFailed" class="text-sm text-[#4d5764]">Loading…</p>
+        <p v-if="noMethods" class="text-sm font-medium text-[#b91c1c]">
           No sign-in method is enabled on this server. Ask the administrator to check the server configuration.
         </p>
 
         <a
           v-if="showGithub"
           :href="githubHref"
-          class="inline-flex w-full items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-inverted hover:opacity-90 focus-visible:ring-2 focus-visible:ring-primary"
+          class="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#0f141b] px-4 py-2.5 text-sm font-semibold text-[#f1f4f7] transition-colors duration-150 hover:bg-[#1f2c3c] focus-visible:outline-2 focus-visible:outline-[#d9a441] focus-visible:outline-offset-2"
         >
-          Sign in with GitHub
+          <UIcon name="i-lucide-git-branch" class="size-4" aria-hidden="true" />
+          <span>Sign in with GitHub</span>
         </a>
 
-        <details v-if="showPassword" :open="!showGithub" class="flex flex-col gap-4">
-          <summary class="cursor-pointer text-sm text-muted hover:underline">
-            Sign in with the admin password
-          </summary>
-          <form class="flex flex-col gap-4 pt-2" @submit.prevent="submit">
-            <UAlert
-              v-if="invalid"
-              color="error"
-              variant="subtle"
-              title="Invalid username or password"
-              role="alert"
+        <component
+          :is="showGithub ? 'details' : 'div'"
+          v-if="showPassword"
+          class="group flex flex-col gap-4"
+        >
+          <summary
+            v-if="showGithub"
+            class="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-[#39424e] hover:text-[#0f141b] hover:underline [&::-webkit-details-marker]:hidden"
+          >
+            <UIcon
+              name="i-lucide-chevron-right"
+              class="size-4 shrink-0 transition-transform duration-150 group-open:rotate-90"
+              aria-hidden="true"
             />
-            <UFormField label="Username" name="username" required>
-              <UInput
+            <span>Sign in with the admin password</span>
+          </summary>
+          <form class="flex flex-col gap-4" :class="showGithub ? 'pt-3' : ''" @submit.prevent="submit">
+            <div
+              v-if="invalid"
+              role="alert"
+              class="flex items-start gap-2.5 rounded-[2px] border border-[#b91c1c]/35 bg-[#fee2e2] px-3 py-2.5 text-sm text-[#991b1b]"
+            >
+              <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-4 shrink-0 text-[#b91c1c]" aria-hidden="true" />
+              <span>Invalid username or password</span>
+            </div>
+
+            <label class="flex flex-col gap-1.5">
+              <span class="text-xs font-semibold text-[#39424e]">Username</span>
+              <input
                 v-model="username"
                 name="username"
+                type="text"
                 autocomplete="username"
-                class="w-full"
                 required
-              />
-            </UFormField>
-            <UFormField label="Password" name="password" required>
-              <UInput
+                class="h-9 w-full rounded-md border border-[#b6c0cc] bg-white px-3 text-sm text-[#0f141b] placeholder:text-[#5a6573] focus:border-[#0f141b] focus:outline-none"
+              >
+            </label>
+
+            <label class="flex flex-col gap-1.5">
+              <span class="text-xs font-semibold text-[#39424e]">Password</span>
+              <input
                 v-model="password"
                 name="password"
                 type="password"
                 autocomplete="current-password"
-                class="w-full"
                 required
-              />
-            </UFormField>
-            <UButton type="submit" label="Sign in" block :loading="pending" />
+                class="h-9 w-full rounded-md border border-[#b6c0cc] bg-white px-3 text-sm text-[#0f141b] placeholder:text-[#5a6573] focus:border-[#0f141b] focus:outline-none"
+              >
+            </label>
+
+            <button
+              type="submit"
+              :disabled="pending"
+              class="inline-flex h-9 w-full items-center justify-center rounded-md bg-[#0f141b] px-4 text-sm font-semibold text-[#f1f4f7] transition-colors duration-150 hover:bg-[#1f2c3c] disabled:opacity-60"
+            >
+              {{ pending ? 'Signing in…' : 'Sign in' }}
+            </button>
           </form>
-        </details>
+        </component>
       </div>
-    </UCard>
+    </div>
   </main>
 </template>
