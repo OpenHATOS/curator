@@ -1,10 +1,19 @@
 <script setup lang="ts">
 import { ApiError } from '~/composables/useApi'
+import type { Repo } from '~/types'
 
 const route = useRoute()
 const { me, isOwner, load, clear } = useMe()
 const api = useApi()
 const toastError = useToastError()
+
+const repos = ref<Repo[]>([])
+const virtualRepos = computed(() => repos.value.filter((repo) => repo.kind === 'virtual'))
+const precedenceTo = computed(() =>
+  virtualRepos.value.length === 1
+    ? `/repos/${encodeURIComponent(virtualRepos.value[0]!.name)}#members`
+    : '/repos',
+)
 
 interface NavItem {
   label: string
@@ -18,13 +27,14 @@ interface NavSection {
   items: NavItem[]
 }
 
-const sections: NavSection[] = [
+const sections = computed<NavSection[]>(() => [
   {
     heading: null,
     items: [
       { label: 'Overview', to: '/', icon: 'i-lucide-layout-grid', ownerOnly: false },
       { label: 'Crates', to: '/crates', icon: 'i-lucide-package', ownerOnly: false },
       { label: 'Repositories', to: '/repos', icon: 'i-lucide-database', ownerOnly: false },
+      { label: 'Precedence', to: precedenceTo.value, icon: 'i-lucide-list-ordered', ownerOnly: false },
     ],
   },
   {
@@ -41,10 +51,10 @@ const sections: NavSection[] = [
       { label: 'Settings', to: '/settings', icon: 'i-lucide-settings', ownerOnly: true },
     ],
   },
-]
+])
 
 const visibleSections = computed(() =>
-  sections
+  sections.value
     .map((section) => ({
       heading: section.heading,
       items: section.items.filter((item) => !item.ownerOnly || isOwner.value),
@@ -66,9 +76,17 @@ watch(
   },
 )
 
-function isLinkActive(to: string): boolean {
-  if (to === '/') return route.path === '/'
-  return route.path === to || route.path.startsWith(`${to}/`)
+function isLinkActive(item: NavItem): boolean {
+  const base = item.to.split('#')[0]!
+  if (base === '/') return route.path === '/'
+  if (item.label === 'Precedence') {
+    return base !== '/repos' && route.path === base
+  }
+  const precedenceBase = precedenceTo.value.split('#')[0]!
+  if (item.label === 'Repositories' && precedenceBase !== '/repos' && route.path === precedenceBase) {
+    return false
+  }
+  return route.path === base || route.path.startsWith(`${base}/`)
 }
 
 async function submitSearch() {
@@ -93,6 +111,9 @@ function onGlobalKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   load()
+  api.get<Repo[]>('/api/v1/admin/repos').then((list) => {
+    repos.value = list
+  }).catch(() => {})
   window.addEventListener('keydown', onGlobalKeydown)
 })
 
@@ -202,11 +223,11 @@ async function logout() {
             </div>
             <NuxtLink
               v-for="link in section.items"
-              :key="link.to"
+              :key="link.label"
               :to="link.to"
               class="flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm transition-colors duration-150"
               :class="
-                isLinkActive(link.to)
+                isLinkActive(link)
                   ? 'bg-[#1f2c3c] font-medium text-[#f1f4f7]'
                   : 'text-[#9aa7b5] hover:bg-[#1f2c3c]/60 hover:text-[#f1f4f7]'
               "
@@ -254,11 +275,11 @@ async function logout() {
               </div>
               <NuxtLink
                 v-for="link in section.items"
-                :key="link.to"
+                :key="link.label"
                 :to="link.to"
                 class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors duration-150"
                 :class="
-                  isLinkActive(link.to)
+                  isLinkActive(link)
                     ? 'bg-[#1f2c3c] font-medium text-[#f1f4f7]'
                     : 'text-[#9aa7b5] hover:bg-[#1f2c3c]/60 hover:text-[#f1f4f7]'
                 "

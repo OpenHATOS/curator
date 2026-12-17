@@ -1,7 +1,15 @@
 import { describe, it, expect } from 'vitest'
 import { crateCreditLine, findCrateCreditLine, repoCreditLine, repoKindLabel, upstreamHost } from '~/utils/credit'
 import { upstreamHealthSentence } from '~/utils/health'
+import {
+  latestPublishByRepo,
+  repoLabelKindLine,
+  repoLabelState,
+  repoLabelStateLine,
+  sortReposByPrecedence,
+} from '~/utils/repoLabels'
 import type { CreditRepo } from '~/utils/credit'
+import type { AuditEntry, Repo, UpstreamHealth } from '~/types'
 
 const remoteRepo: CreditRepo = {
   name: 'crates-io',
@@ -88,5 +96,78 @@ describe('upstreamHealthSentence', () => {
         { repo: 'mirror', ok: false },
       ]),
     ).toBe('crates-io, mirror are unreachable: serving from cache.')
+  })
+})
+
+describe('repo label helpers', () => {
+  const created = '2026-01-01T00:00:00Z'
+  const now = Date.parse('2026-12-16T12:00:00Z')
+  const fullLocal: Repo = { ...localRepo, created_at: created }
+  const fullRemote: Repo = { ...remoteRepo, created_at: created }
+  const fullVirtual: Repo = { ...virtualRepo, created_at: created }
+
+  it('keeps remote host out of the kind line so it appears once in the credit line', () => {
+    expect(repoLabelKindLine(fullRemote)).toBe('Remote cache')
+    expect(repoLabelKindLine(fullLocal)).toBe('Local collection')
+    expect(repoLabelKindLine(fullVirtual)).toBe('Virtual registry · 2 sources')
+    expect(repoLabelKindLine({ ...fullVirtual, members: ['private'] })).toBe('Virtual registry · 1 source')
+  })
+
+  it('formats live state lines for local, virtual, and remote repos', () => {
+    const upstreams = new Map<string, UpstreamHealth>([
+      ['crates-io', { repo: 'crates-io', ok: true, last_checked_at: '2026-12-16T11:55:00Z' }],
+      ['failing', { repo: 'failing', ok: false, last_error: 'timeout' }],
+    ])
+    const counts = new Map<string, number>([
+      ['private', 3],
+      ['solo', 1],
+    ])
+    const audit: AuditEntry[] = [
+      { id: 1, at: '2026-12-16T11:50:00Z', actor: 'ci', action: 'token.create', target: 'private/tok', details: {} },
+      { id: 2, at: '2026-12-16T11:00:00Z', actor: 'ci', action: 'crate.publish', target: 'private/foo/0.1.0', details: {} },
+      { id: 3, at: '2026-12-16T11:55:00Z', actor: 'ci', action: 'crate.publish', target: 'private-other/bar/0.1.0', details: {} },
+    ]
+    const publishMap = latestPublishByRepo(audit)
+
+    expect(
+      repoLabelStateLine(fullLocal, {
+        upstreamByRepo: upstreams,
+        localCrateCounts: counts,
+        lastPublishByRepo: publishMap,
+        now,
+      }),
+    ).toBe('3 crates · last publish 1 hour ago')
+    expect(
+      repoLabelStateLine({ ...fullLocal, name: 'solo' }, {
+        upstreamByRepo: upstreams,
+        localCrateCounts: counts,
+        now,
+      }),
+    ).toBe('1 crate')
+    expect(
+      repoLabelStateLine(fullVirtual, { upstreamByRepo: upstreams, localCrateCounts: counts, now }),
+    ).toBe('Serves first: private')
+    expect(
+      repoLabelStateLine({ ...fullVirtual, members: [] }, { upstreamByRepo: upstreams, localCrateCounts: counts, now }),
+    ).toBe('No members')
+    expect(
+      repoLabelStateLine(fullRemote, { upstreamByRepo: upstreams, localCrateCounts: counts, now }),
+    ).toBe('Checked 5 minutes ago')
+    expect(
+      repoLabelStateLine({ ...fullRemote, name: 'failing' }, { upstreamByRepo: upstreams, localCrateCounts: counts, now }),
+    ).toBe('Serving cache · timeout')
+    expect(repoLabelState(fullVirtual, upstreams)).toBe('healthy')
+    expect(repoLabelState({ ...fullVirtual, members: ['private', 'failing'] }, upstreams)).toBe('degraded')
+  })
+
+  it('orders repos in precedence order: virtual members first, then virtual repo, then standalone', () => {
+    const standalone: Repo = { name: 'archive', kind: 'local', members: [], created_at: created }
+    const alphabetical = [standalone, fullRemote, fullLocal, fullVirtual]
+    expect(sortReposByPrecedence(alphabetical).map((r) => r.name)).toEqual([
+      'private',
+      'crates-io',
+      'rust',
+      'archive',
+    ])
   })
 })

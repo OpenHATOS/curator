@@ -8,7 +8,7 @@ describe('CollectionLabel', () => {
     const wrapper = await mountSuspended(CollectionLabel, {
       props: {
         title: 'crates-io',
-        kindLine: 'Remote cache · index.crates.io',
+        kindLine: 'Remote cache',
         creditLine: 'On loan from index.crates.io',
         state: 'degraded',
         stateLabel: 'Serving cache · timeout',
@@ -17,8 +17,8 @@ describe('CollectionLabel', () => {
     })
 
     const text = wrapper.text()
-    expect(text.indexOf('crates-io')).toBeLessThan(text.indexOf('Remote cache · index.crates.io'))
-    expect(text.indexOf('Remote cache · index.crates.io')).toBeLessThan(
+    expect(text.indexOf('crates-io')).toBeLessThan(text.indexOf('Remote cache'))
+    expect(text.indexOf('Remote cache')).toBeLessThan(
       text.indexOf('On loan from index.crates.io'),
     )
     expect(wrapper.html()).toContain('outline-[#d9a441]')

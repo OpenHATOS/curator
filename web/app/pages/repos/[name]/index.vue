@@ -176,7 +176,7 @@ async function remove() {
       <p>Local repository. Crates published here are stored permanently by curator.</p>
     </div>
 
-    <section v-else aria-labelledby="members-heading" class="flex flex-col gap-7">
+    <section v-else id="members" aria-labelledby="members-heading" class="flex flex-col gap-7">
       <div class="flex flex-col gap-3">
         <h2 id="members-heading">Members, in order</h2>
         <p class="text-sm text-[#8c9aa9]">

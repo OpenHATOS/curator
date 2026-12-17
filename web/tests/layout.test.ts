@@ -63,4 +63,33 @@ describe('default layout logout', () => {
     expect(navigateTo.mock.calls).toEqual([['/login']])
     expect(toastError).not.toHaveBeenCalled()
   })
+
+  it('precedence_nav_links_to_single_virtual_repo_members_or_repos_index', async () => {
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
+    registerEndpoint('/api/v1/admin/repos', () => [
+      { name: 'private', kind: 'local', members: [], created_at: '2026-01-01T00:00:00Z' },
+      { name: 'rust', kind: 'virtual', members: ['private'], created_at: '2026-01-01T00:00:00Z' },
+    ])
+
+    const single = await mountSuspended(DefaultLayout, {
+      slots: { default: () => 'page body' },
+    })
+    await vi.waitFor(() => {
+      const link = single.findAll('nav a').find((a) => a.text() === 'Precedence')
+      expect(link?.attributes('href')).toBe('/repos/rust#members')
+    })
+
+    registerEndpoint('/api/v1/admin/repos', () => [
+      { name: 'rust', kind: 'virtual', members: [], created_at: '2026-01-01T00:00:00Z' },
+      { name: 'alt', kind: 'virtual', members: [], created_at: '2026-01-01T00:00:00Z' },
+    ])
+
+    const multi = await mountSuspended(DefaultLayout, {
+      slots: { default: () => 'page body' },
+    })
+    await vi.waitFor(() => {
+      const link = multi.findAll('nav a').find((a) => a.text() === 'Precedence')
+      expect(link?.attributes('href')).toBe('/repos')
+    })
+  })
 })

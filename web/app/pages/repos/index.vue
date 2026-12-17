@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { CollectionState } from '~/components/CollectionLabel.vue'
-import type { Repo, Stats, UpstreamHealth } from '~/types'
+import type { AuditEntry, PageAuditEntry, Repo, Stats, UpstreamHealth } from '~/types'
 
 const api = useApi()
 const toastError = useToastError()
@@ -8,6 +7,8 @@ const { isOwner, load: loadMe } = useMe()
 
 const repos = ref<Repo[]>([])
 const upstreams = ref<UpstreamHealth[]>([])
+const localCrateCounts = ref(new Map<string, number>())
+const audit = ref<AuditEntry[]>([])
 const loading = ref(true)
 const failed = ref(false)
 
@@ -15,13 +16,24 @@ async function load() {
   loading.value = true
   failed.value = false
   try {
-    const [, fetchedRepos, stats] = await Promise.all([
-      loadMe(),
-      api.get<Repo[]>('/api/v1/admin/repos'),
+    await loadMe()
+    const reposPromise = api.get<Repo[]>('/api/v1/admin/repos')
+    const countsPromise = reposPromise
+      .then((list) => fetchLocalCrateCounts(api.get, list))
+      .catch(() => new Map<string, number>())
+    const auditPromise = isOwner.value
+      ? api.get<PageAuditEntry>('/api/v1/admin/audit?action=crate.publish&per_page=20').catch(() => null)
+      : Promise.resolve(null)
+    const [fetchedRepos, stats, nextCounts, auditPage] = await Promise.all([
+      reposPromise,
       api.get<Stats>('/api/v1/admin/stats').catch(() => null),
+      countsPromise,
+      auditPromise,
     ])
     repos.value = fetchedRepos
     upstreams.value = stats?.upstreams ?? []
+    localCrateCounts.value = nextCounts
+    audit.value = auditPage?.items ?? []
   } catch (err) {
     failed.value = true
     toastError(err)
@@ -38,42 +50,17 @@ const upstreamByRepo = computed(() => {
   return map
 })
 
-function repoState(repo: Repo): CollectionState {
-  if (repo.kind === 'remote') {
-    const up = upstreamByRepo.value.get(repo.name)
-    return up && !up.ok ? 'degraded' : 'healthy'
-  }
-  if (repo.kind === 'virtual') {
-    const degradedMember = repo.members.some((member) => {
-      const up = upstreamByRepo.value.get(member)
-      return up !== undefined && !up.ok
-    })
-    return degradedMember ? 'degraded' : 'healthy'
-  }
-  return 'healthy'
-}
+const orderedRepos = computed(() => sortReposByPrecedence(repos.value))
+const publishByRepo = computed(() =>
+  isOwner.value ? latestPublishByRepo(audit.value) : new Map<string, string>(),
+)
 
-function repoKindLine(repo: Repo): string {
-  if (repo.kind === 'remote') {
-    const host = upstreamHost(repo.remote?.upstream_index_url)
-    return host ? `Remote cache · ${host}` : 'Remote cache'
-  }
-  if (repo.kind === 'virtual') {
-    const count = repo.members.length
-    return `Virtual registry · ${count} ${count === 1 ? 'source' : 'sources'}`
-  }
-  return 'Local collection'
-}
-
-function repoStateLabel(repo: Repo): string {
-  if (repo.kind === 'remote') {
-    const up = upstreamByRepo.value.get(repo.name)
-    if (up && !up.ok) {
-      return up.last_error ? `Serving cache · ${up.last_error}` : 'Serving from cache'
-    }
-    if (up?.last_checked_at) return `Checked ${formatRelative(up.last_checked_at)}`
-  }
-  return `Created ${formatRelative(repo.created_at)}`
+function stateLineFor(repo: Repo): string {
+  return repoLabelStateLine(repo, {
+    upstreamByRepo: upstreamByRepo.value,
+    localCrateCounts: localCrateCounts.value,
+    lastPublishByRepo: publishByRepo.value,
+  })
 }
 </script>
 
@@ -99,13 +86,13 @@ function repoStateLabel(repo: Repo): string {
 
     <div v-else class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
       <CollectionLabel
-        v-for="repo in repos"
+        v-for="repo in orderedRepos"
         :key="repo.name"
         :title="repo.name"
-        :kind-line="repoKindLine(repo)"
+        :kind-line="repoLabelKindLine(repo)"
         :credit-line="repoCreditLine(repo)"
-        :state="repoState(repo)"
-        :state-label="repoStateLabel(repo)"
+        :state="repoLabelState(repo, upstreamByRepo)"
+        :state-label="stateLineFor(repo)"
         :permanent="repo.kind === 'local'"
         :to="`/repos/${encodeURIComponent(repo.name)}`"
       />

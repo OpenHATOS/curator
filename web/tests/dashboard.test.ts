@@ -26,7 +26,6 @@ describe('dashboard', () => {
       ],
     }))
     registerEndpoint('/api/v1/admin/repos', () => [
-      { name: 'private', kind: 'local', members: [], created_at: created },
       {
         name: 'crates-io',
         kind: 'remote',
@@ -39,6 +38,7 @@ describe('dashboard', () => {
           mirror_upstream_yanks: true,
         },
       },
+      { name: 'private', kind: 'local', members: [], created_at: created },
       {
         name: 'rust',
         kind: 'virtual',
@@ -57,6 +57,14 @@ describe('dashboard', () => {
     registerEndpoint('/api/v1/admin/audit', () => ({
       items: [
         {
+          id: 2,
+          at: '2026-12-15T11:45:00Z',
+          actor: 'admin',
+          action: 'crate.publish',
+          target: 'private/hatos-proto/0.7.1',
+          details: {},
+        },
+        {
           id: 1,
           at: '2026-12-15T11:30:00Z',
           actor: 'admin',
@@ -65,7 +73,7 @@ describe('dashboard', () => {
           details: {},
         },
       ],
-      total: 1,
+      total: 2,
     }))
 
     const wrapper = await mountSuspended(DashboardPage)
@@ -74,8 +82,13 @@ describe('dashboard', () => {
     expect(wrapper.text()).toContain('crates-io is unreachable: serving from cache.')
     expect(wrapper.text()).toContain('1.5 KiB')
     expect(wrapper.text()).toContain('Permanent collection · private')
+    expect(wrapper.text()).toContain('2 crates · last publish')
     expect(wrapper.text()).toContain('On loan from index.crates.io')
+    expect(wrapper.text()).not.toContain('Remote cache · index.crates.io')
+    expect(wrapper.text()).toContain('Serves first: private')
     expect(wrapper.text()).toContain('Hanging order: private → crates-io')
+    const labels = wrapper.findAll('[data-testid="repo-labels"] a').map((link) => link.attributes('href'))
+    expect(labels).toEqual(['/repos/private', '/repos/crates-io', '/repos/rust'])
     expect(wrapper.text()).toContain('serde')
     expect(wrapper.text()).toContain('hatos-proto')
     expect(wrapper.text()).toContain('repo.create')

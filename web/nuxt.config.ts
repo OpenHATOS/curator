@@ -56,6 +56,7 @@ export default defineNuxtConfig({
         'lucide:key-round',
         'lucide:layout-grid',
         'lucide:lightbulb',
+        'lucide:list-ordered',
         'lucide:loader-circle',
         'lucide:log-out',
         'lucide:menu',

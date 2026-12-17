@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { CollectionState } from '~/components/CollectionLabel.vue'
 import { ApiError } from '~/composables/useApi'
 import type { AuditEntry, CrateSummary, PageAuditEntry, PageCrateSummary, Repo, Stats, UpstreamHealth } from '~/types'
 
@@ -9,6 +8,7 @@ const { isOwner, load: loadMe } = useMe()
 
 const stats = ref<Stats | null>(null)
 const repos = ref<Repo[]>([])
+const localCrateCounts = ref(new Map<string, number>())
 const crates = ref<CrateSummary[]>([])
 const audit = ref<AuditEntry[]>([])
 const loading = ref(true)
@@ -31,14 +31,18 @@ async function load() {
   failed.value = false
   try {
     await loadMe()
-    const [nextStats, nextRepos, nextCrates, page] = await Promise.all([
+    const reposPromise = api.get<Repo[]>('/api/v1/admin/repos').catch(() => [] as Repo[])
+    const countsPromise = reposPromise.then((list) => fetchLocalCrateCounts(api.get, list))
+    const [nextStats, nextRepos, nextCrates, page, nextCounts] = await Promise.all([
       api.get<Stats>('/api/v1/admin/stats'),
-      api.get<Repo[]>('/api/v1/admin/repos').catch(() => [] as Repo[]),
+      reposPromise,
       api.get<PageCrateSummary>('/api/v1/admin/crates?per_page=12').catch(() => null),
       loadAuditIfOwner(),
+      countsPromise,
     ])
     stats.value = nextStats
     repos.value = nextRepos
+    localCrateCounts.value = nextCounts
     crates.value = nextCrates?.items ?? []
     audit.value = page?.items ?? []
   } catch (err) {
@@ -67,43 +71,17 @@ const upstreamByRepo = computed(() => {
   return map
 })
 
-function repoState(repo: Repo): CollectionState {
-  if (repo.kind === 'remote') {
-    const up = upstreamByRepo.value.get(repo.name)
-    return up && !up.ok ? 'degraded' : 'healthy'
-  }
-  if (repo.kind === 'virtual') {
-    const degradedMember = repo.members.some((member) => {
-      const up = upstreamByRepo.value.get(member)
-      return up !== undefined && !up.ok
-    })
-    return degradedMember ? 'degraded' : 'healthy'
-  }
-  return 'healthy'
-}
+const orderedRepos = computed(() => sortReposByPrecedence(repos.value))
+const publishByRepo = computed(() =>
+  isOwner.value ? latestPublishByRepo(audit.value) : new Map<string, string>(),
+)
 
-function repoKindLine(repo: Repo): string {
-  if (repo.kind === 'local') return 'Local collection'
-  if (repo.kind === 'remote') {
-    const host = upstreamHost(repo.remote?.upstream_index_url)
-    return host ? `Remote cache · ${host}` : 'Remote cache'
-  }
-  const count = repo.members.length
-  return `Virtual registry · ${count} ${count === 1 ? 'source' : 'sources'}`
-}
-
-function repoStateLabel(repo: Repo): string {
-  if (repo.kind === 'local') return 'Stored by curator'
-  if (repo.kind === 'remote') {
-    const up = upstreamByRepo.value.get(repo.name)
-    if (!up) return 'Not checked yet'
-    if (!up.ok) {
-      return up.last_error ? `Serving cache · ${up.last_error}` : 'Serving from cache'
-    }
-    return up.last_checked_at ? `Checked ${formatRelative(up.last_checked_at)}` : 'Not checked yet'
-  }
-  const target = repo.virtual?.default_publish_target
-  return target ? `Publishes to ${target}` : 'Read-only resolution'
+function stateLineFor(repo: Repo): string {
+  return repoLabelStateLine(repo, {
+    upstreamByRepo: upstreamByRepo.value,
+    localCrateCounts: localCrateCounts.value,
+    lastPublishByRepo: publishByRepo.value,
+  })
 }
 
 function isLocalRepo(repoName: string): boolean {
@@ -154,13 +132,13 @@ function isLocalRepo(repoName: string): boolean {
           class="grid gap-4 md:grid-cols-2 xl:grid-cols-3"
         >
           <CollectionLabel
-            v-for="repo in repos"
+            v-for="repo in orderedRepos"
             :key="repo.name"
             :title="repo.name"
-            :kind-line="repoKindLine(repo)"
+            :kind-line="repoLabelKindLine(repo)"
             :credit-line="repoCreditLine(repo)"
-            :state="repoState(repo)"
-            :state-label="repoStateLabel(repo)"
+            :state="repoLabelState(repo, upstreamByRepo)"
+            :state-label="stateLineFor(repo)"
             :permanent="repo.kind === 'local'"
             :to="`/repos/${encodeURIComponent(repo.name)}`"
           />
