@@ -28,7 +28,7 @@ const stateDotClass = computed(() => {
     return 'bg-[#d9a441] shadow-[0_0_0_4px_rgba(217,164,65,0.25)]'
   }
   if (props.state === 'refusing') {
-    return 'bg-[#dc2626] shadow-[0_0_0_4px_rgba(220,38,38,0.22)]'
+    return 'bg-[var(--label-red)] shadow-[0_0_0_4px_rgba(185,28,28,0.22)]'
   }
   return 'bg-[#4f9a8f]'
 })
@@ -38,7 +38,7 @@ const labelOutlineClass = computed(() => {
     return 'outline-2 outline-[#d9a441] outline-offset-[3px]'
   }
   if (props.state === 'refusing') {
-    return 'outline-2 outline-[#dc2626] outline-offset-[3px]'
+    return 'outline-2 outline-[var(--ui-error)] outline-offset-[3px]'
   }
   return ''
 })
