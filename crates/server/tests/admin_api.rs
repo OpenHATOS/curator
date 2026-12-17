@@ -1,7 +1,5 @@
 mod common;
 
-use std::io::Write;
-
 use curator_core::scope::Scope;
 use curator_server::{
     auth::tokens,
@@ -12,11 +10,13 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use wiremock::{
-    Mock, MockServer, ResponseTemplate,
+    Mock, ResponseTemplate,
     matchers::{method, path},
 };
 
-use common::{TestApp, get_index, publish, spawn};
+use common::{
+    ADVISORY_DB_PATH, TestApp, advisory_file, get_index, publish, serve_advisory_snapshot, spawn,
+};
 
 /// Sends one request to the admin API with the admin token and returns the
 /// status and the parsed JSON body (`Null` for an empty body).
@@ -690,7 +690,6 @@ async fn openapi_lists_admin_paths(pool: PgPool) {
 // no upstream is contacted unless a test mounts one.
 
 const CURATION: &str = "/api/v1/admin/curation";
-const ADVISORY_DB_PATH: &str = "/advisory-db/tar.gz";
 
 /// Caches `name` in the repo called `repo`, one row per version.
 async fn cache_crate(pool: &PgPool, repo: &str, name: &str, versions: &[&str]) {
@@ -800,49 +799,6 @@ fn rule_names(reasons: &Value) -> Vec<&str> {
         .iter()
         .map(|reason| reason["rule"].as_str().expect("rule name"))
         .collect()
-}
-
-/// A minimal advisory file: a front matter block, a title and a body.
-fn advisory_file(id: &str, package: &str) -> String {
-    format!(
-        "```toml\n[advisory]\nid = \"{id}\"\npackage = \"{package}\"\ndate = \"2024-03-25\"\n\n\
-         [versions]\npatched = [\">=1.0.0\"]\n```\n\n# Problem in {package}\n\nSomething is wrong.\n"
-    )
-}
-
-/// An advisory-db snapshot as a `tar.gz`. Each entry is `(path under crates/, body)`.
-fn advisory_snapshot(files: &[(&str, String)]) -> Vec<u8> {
-    let mut archive = tar::Builder::new(Vec::new());
-    for (name, body) in files {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(u64::try_from(body.len()).expect("body length fits u64"));
-        header.set_mode(0o644);
-        archive
-            .append_data(
-                &mut header,
-                format!("advisory-db-main/crates/{name}"),
-                body.as_bytes(),
-            )
-            .expect("append entry");
-    }
-    let tar_bytes = archive.into_inner().expect("finish tar");
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gzip.write_all(&tar_bytes).expect("gzip tar");
-    gzip.finish().expect("finish gzip")
-}
-
-/// Serves `files` as the next advisory snapshot, with `etag`.
-async fn serve_advisory_snapshot(advisory_db: &MockServer, etag: &str, files: &[(&str, String)]) {
-    Mock::given(method("GET"))
-        .and(path(ADVISORY_DB_PATH))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("ETag", etag)
-                .set_body_bytes(advisory_snapshot(files)),
-        )
-        .up_to_n_times(1)
-        .mount(advisory_db)
-        .await;
 }
 
 #[sqlx::test]

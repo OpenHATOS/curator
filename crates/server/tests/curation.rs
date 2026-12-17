@@ -1,6 +1,8 @@
 //! Curation schema and rule settings, against a fresh migrated database.
 
-use std::{io::Write, time::Duration};
+mod common;
+
+use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use curator_core::{api::RepoKind, name::index_path};
@@ -24,8 +26,9 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
+use common::{ADVISORY_DB_PATH, advisory_file, serve_advisory_snapshot};
+
 const MIGRATION: &str = include_str!("../migrations/0005_curation.sql");
-const ADVISORY_DB_PATH: &str = "/advisory-db/tar.gz";
 
 /// Inserts a repo, a crate and one version, and returns the version id.
 async fn insert_version(pool: &PgPool) -> i64 {
@@ -138,60 +141,15 @@ async fn save_upserts_one_rule(pool: PgPool) {
     assert_eq!(stored, &updated);
 }
 
-/// A minimal advisory file: a front matter block, a title and a body.
-fn advisory(id: &str, package: &str) -> String {
-    format!(
-        "```toml\n[advisory]\nid = \"{id}\"\npackage = \"{package}\"\ndate = \"2024-03-25\"\n\n\
-         [versions]\npatched = [\">=1.0.0\"]\n```\n\n# Problem in {package}\n\nSomething is wrong.\n"
-    )
-}
-
-/// An advisory-db snapshot as a `tar.gz`. Each entry is `(path under crates/, body)`,
-/// below the top-level directory GitHub puts in every tarball.
-fn snapshot(files: &[(&str, String)]) -> Vec<u8> {
-    let mut archive = tar::Builder::new(Vec::new());
-    for (name, body) in files {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(u64::try_from(body.len()).expect("body length fits u64"));
-        header.set_mode(0o644);
-        archive
-            .append_data(
-                &mut header,
-                format!("advisory-db-main/crates/{name}"),
-                body.as_bytes(),
-            )
-            .expect("append entry");
-    }
-    let tar_bytes = archive.into_inner().expect("finish tar");
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gzip.write_all(&tar_bytes).expect("gzip tar");
-    gzip.finish().expect("finish gzip")
-}
-
-/// Serves `files` as one snapshot with `etag`. The mock answers one request, so
-/// the next mounted mock answers the one after.
-async fn serve_snapshot(advisory_db: &MockServer, etag: &str, files: &[(&str, String)]) {
-    Mock::given(method("GET"))
-        .and(path(ADVISORY_DB_PATH))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("ETag", etag)
-                .set_body_bytes(snapshot(files)),
-        )
-        .up_to_n_times(1)
-        .mount(advisory_db)
-        .await;
-}
-
 fn two_advisories() -> Vec<(&'static str, String)> {
     vec![
         (
             "serde_yaml/RUSTSEC-2024-0001.md",
-            advisory("RUSTSEC-2024-0001", "serde_yaml"),
+            advisory_file("RUSTSEC-2024-0001", "serde_yaml"),
         ),
         (
             "hyper/RUSTSEC-2024-0002.md",
-            advisory("RUSTSEC-2024-0002", "hyper"),
+            advisory_file("RUSTSEC-2024-0002", "hyper"),
         ),
     ]
 }
@@ -199,7 +157,7 @@ fn two_advisories() -> Vec<(&'static str, String)> {
 #[sqlx::test]
 async fn sync_stores_advisories(pool: PgPool) {
     let app = testing::spawn(pool).await;
-    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
 
     let outcome = sync::sync_once(&app.state).await.expect("sync");
     assert_eq!(
@@ -221,11 +179,11 @@ async fn sync_stores_advisories(pool: PgPool) {
 #[sqlx::test]
 async fn sync_removes_advisories_missing_from_next_snapshot(pool: PgPool) {
     let app = testing::spawn(pool).await;
-    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
     sync::sync_once(&app.state).await.expect("first sync");
 
     let kept = [two_advisories().remove(0)];
-    serve_snapshot(&app.advisory_db, "\"v2\"", &kept).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v2\"", &kept).await;
     let outcome = sync::sync_once(&app.state).await.expect("second sync");
     assert!(outcome.changed);
 
@@ -239,7 +197,7 @@ async fn sync_removes_advisories_missing_from_next_snapshot(pool: PgPool) {
 #[sqlx::test]
 async fn sync_keeps_data_when_upstream_fails(pool: PgPool) {
     let app = testing::spawn(pool).await;
-    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
     sync::sync_once(&app.state).await.expect("first sync");
 
     Mock::given(method("GET"))
@@ -270,7 +228,7 @@ async fn sync_skips_malformed_file(pool: PgPool) {
             "no front matter in this file\n".to_owned(),
         ),
     );
-    serve_snapshot(&app.advisory_db, "\"v1\"", &files).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &files).await;
 
     let outcome = sync::sync_once(&app.state).await.expect("sync");
     assert_eq!(outcome.advisories, 2);
@@ -285,7 +243,7 @@ async fn sync_skips_malformed_file(pool: PgPool) {
 #[sqlx::test]
 async fn sync_uses_etag(pool: PgPool) {
     let app = testing::spawn(pool).await;
-    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
     let first = sync::sync_once(&app.state).await.expect("first sync");
     assert!(first.changed);
 
@@ -308,11 +266,11 @@ async fn sync_uses_etag(pool: PgPool) {
 #[sqlx::test]
 async fn sync_keeps_data_when_snapshot_has_no_advisories(pool: PgPool) {
     let app = testing::spawn(pool).await;
-    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
     sync::sync_once(&app.state).await.expect("first sync");
 
     // A valid tarball with no advisory files: a layout change or an empty database.
-    serve_snapshot(
+    serve_advisory_snapshot(
         &app.advisory_db,
         "\"v2\"",
         &[("serde_yaml/README.md", "not an advisory\n".to_owned())],
