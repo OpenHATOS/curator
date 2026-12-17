@@ -41,6 +41,13 @@ pub fn evaluate_rules(
     target: &Version,
     configs: &[RuleConfig],
 ) -> Vec<(RuleId, Mode, Reason)> {
+    // CVE relaxation counts unsound advisories only when the enabled
+    // `vulnerable` rule includes them.
+    let include_unsound = configs.iter().any(|config| {
+        config.enabled
+            && config.rule == RuleId::Vulnerable
+            && decode::<VulnerableParams>(&config.params).include_unsound
+    });
     configs
         .iter()
         .filter(|config| config.enabled)
@@ -50,7 +57,9 @@ pub fn evaluate_rules(
                 RuleId::Unmaintained => unmaintained(facts, target),
                 RuleId::Stale => stale(facts, target, &decode(&config.params)),
                 RuleId::SingleVersion => single_version(facts),
-                RuleId::Immature => immature(facts, target, &decode(&config.params)),
+                RuleId::Immature => {
+                    immature(facts, target, &decode(&config.params), include_unsound)
+                }
             }?;
             Some((config.rule, config.mode, reason))
         })
@@ -72,11 +81,7 @@ fn vulnerable(facts: &Facts, target: &Version, params: &VulnerableParams) -> Opt
     let advisory = facts
         .advisories
         .iter()
-        .filter(|advisory| match advisory.kind {
-            AdvisoryKind::Vulnerability => true,
-            AdvisoryKind::Unsound => params.include_unsound,
-            AdvisoryKind::Unmaintained | AdvisoryKind::Notice => false,
-        })
+        .filter(|advisory| counts_as_vulnerability(advisory, params.include_unsound))
         .filter(|advisory| advisory.affects(target))
         .min_by(|a, b| a.id.cmp(&b.id))?;
     Some(advisory_reason(
@@ -87,6 +92,16 @@ fn vulnerable(facts: &Facts, target: &Version, params: &VulnerableParams) -> Opt
             facts.crate_name, advisory.title
         ),
     ))
+}
+
+/// Whether `advisory` is a vulnerability for the `vulnerable` rule and for CVE
+/// relaxation: a vulnerability always, an unsound one only when `include_unsound`.
+fn counts_as_vulnerability(advisory: &Advisory, include_unsound: bool) -> bool {
+    match advisory.kind {
+        AdvisoryKind::Vulnerability => true,
+        AdvisoryKind::Unsound => include_unsound,
+        AdvisoryKind::Unmaintained | AdvisoryKind::Notice => false,
+    }
 }
 
 /// `unmaintained`: an affecting unmaintained advisory.
@@ -147,7 +162,12 @@ fn single_version(facts: &Facts) -> Option<Reason> {
 /// `immature`: the target is younger than the minimum age, unless a CVE
 /// relaxation lifts the block. Uses the first-seen time when the publish date
 /// is unknown, and says so in the reason.
-fn immature(facts: &Facts, target: &Version, params: &ImmatureParams) -> Option<Reason> {
+fn immature(
+    facts: &Facts,
+    target: &Version,
+    params: &ImmatureParams,
+    include_unsound: bool,
+) -> Option<Reason> {
     let fact = facts.versions.iter().find(|fact| fact.version == *target)?;
     let (date, used_fallback_date) = match fact.published_at {
         Some(published) => (published, false),
@@ -157,7 +177,7 @@ fn immature(facts: &Facts, target: &Version, params: &ImmatureParams) -> Option<
     if facts.now - date >= min_age {
         return None;
     }
-    if params.relax_cve && cve_relaxes(facts, target, params.relax_min_cvss) {
+    if params.relax_cve && cve_relaxes(facts, target, params.relax_min_cvss, include_unsound) {
         return None;
     }
     Some(Reason {
@@ -172,16 +192,28 @@ fn immature(facts: &Facts, target: &Version, params: &ImmatureParams) -> Option<
     })
 }
 
-/// True when the target fixes an advisory that also affects another cached
-/// version, and that advisory reaches `min_cvss` when a minimum is set.
-fn cve_relaxes(facts: &Facts, target: &Version, min_cvss: Option<f32>) -> bool {
+/// True when `target` is the first cached version that fixes a vulnerability
+/// (see [`counts_as_vulnerability`]) which also affects another cached version,
+/// and that advisory reaches `min_cvss` when a minimum is set. A later fixing
+/// release is not relaxed: an earlier cached version already fixes the advisory.
+fn cve_relaxes(
+    facts: &Facts,
+    target: &Version,
+    min_cvss: Option<f32>,
+    include_unsound: bool,
+) -> bool {
     facts.advisories.iter().any(|advisory| {
-        advisory.fixes(target)
+        counts_as_vulnerability(advisory, include_unsound)
+            && advisory.fixes(target)
             && min_cvss.is_none_or(|min| advisory.cvss_score.is_some_and(|score| score >= min))
             && facts
                 .versions
                 .iter()
                 .any(|other| other.version != *target && advisory.affects(&other.version))
+            && !facts
+                .versions
+                .iter()
+                .any(|earlier| earlier.version < *target && advisory.fixes(&earlier.version))
     })
 }
 
@@ -512,5 +544,103 @@ mod tests {
         let empty = rule_with(RuleId::Immature, json!({}));
 
         assert_eq!(fires(&facts, "1.0.0", empty).len(), 1);
+    }
+
+    /// How many times `immature` fires for `target` under `configs`.
+    fn immature_hits(facts: &Facts, target: &str, configs: &[RuleConfig]) -> usize {
+        evaluate_rules(facts, &v(target), configs)
+            .iter()
+            .filter(|(rule, _, _)| *rule == RuleId::Immature)
+            .count()
+    }
+
+    /// Versions 1.0.0 (cached and old) and 1.0.1 (young), with `advisory`
+    /// fixed in 1.0.1 and affecting 1.0.0.
+    fn young_fix_over_old_release(advisory: Advisory) -> Facts {
+        facts(
+            vec![release("1.0.0", 100), release("1.0.1", 1)],
+            vec![advisory],
+        )
+    }
+
+    #[test]
+    fn unsound_advisory_does_not_relax_immature() {
+        let facts =
+            young_fix_over_old_release(advisory(Some("unsound"), "", "patched = [\">=1.0.1\"]"));
+
+        assert_eq!(immature_hits(&facts, "1.0.1", &[rule(RuleId::Immature)]), 1);
+    }
+
+    #[test]
+    fn notice_advisory_does_not_relax_immature() {
+        let facts =
+            young_fix_over_old_release(advisory(Some("notice"), "", "patched = [\">=1.0.1\"]"));
+
+        assert_eq!(immature_hits(&facts, "1.0.1", &[rule(RuleId::Immature)]), 1);
+    }
+
+    #[test]
+    fn unmaintained_advisory_does_not_relax_immature() {
+        let facts = young_fix_over_old_release(advisory(
+            Some("unmaintained"),
+            "",
+            "patched = [\">=1.0.1\"]",
+        ));
+
+        assert_eq!(immature_hits(&facts, "1.0.1", &[rule(RuleId::Immature)]), 1);
+    }
+
+    #[test]
+    fn unsound_advisory_relaxes_immature_when_vulnerable_includes_unsound() {
+        let facts =
+            young_fix_over_old_release(advisory(Some("unsound"), "", "patched = [\">=1.0.1\"]"));
+        let vulnerable = rule_with(RuleId::Vulnerable, json!({"include_unsound": true}));
+
+        assert_eq!(
+            immature_hits(&facts, "1.0.1", &[vulnerable, rule(RuleId::Immature)]),
+            0
+        );
+    }
+
+    #[test]
+    fn unsound_advisory_does_not_relax_when_vulnerable_rule_is_disabled() {
+        let facts =
+            young_fix_over_old_release(advisory(Some("unsound"), "", "patched = [\">=1.0.1\"]"));
+        let disabled = RuleConfig {
+            enabled: false,
+            ..rule_with(RuleId::Vulnerable, json!({"include_unsound": true}))
+        };
+
+        assert_eq!(
+            immature_hits(&facts, "1.0.1", &[disabled, rule(RuleId::Immature)]),
+            1
+        );
+    }
+
+    #[test]
+    fn first_fixing_release_is_relaxed() {
+        let facts = facts(
+            vec![release("1.0.0", 100), release("1.0.1", 1)],
+            fixed_in_1_0_1(""),
+        );
+
+        assert_eq!(immature_hits(&facts, "1.0.1", &[rule(RuleId::Immature)]), 0);
+    }
+
+    #[test]
+    fn second_fixing_release_is_not_relaxed() {
+        // 1.0.1 already fixes the advisory and is cached, so 1.0.2 is an ordinary
+        // young release again.
+        let facts = facts(
+            vec![
+                release("1.0.0", 100),
+                release("1.0.1", 1),
+                release("1.0.2", 1),
+            ],
+            fixed_in_1_0_1(""),
+        );
+
+        assert_eq!(immature_hits(&facts, "1.0.1", &[rule(RuleId::Immature)]), 0);
+        assert_eq!(immature_hits(&facts, "1.0.2", &[rule(RuleId::Immature)]), 1);
     }
 }

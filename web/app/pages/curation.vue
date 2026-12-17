@@ -23,7 +23,7 @@ const WHOLE_NUMBER = /^\d+$/
 const RULE_COPY: Record<string, { title: string; help: string }> = {
   immature: {
     title: 'Immature',
-    help: 'Refuses a version published more recently than the minimum age. A fix for a cached advisory can lift the refusal.',
+    help: 'Refuses a version published more recently than the minimum age. The first cached release that fixes a cached vulnerability advisory is not refused.',
   },
   single_version: {
     title: 'Single version',

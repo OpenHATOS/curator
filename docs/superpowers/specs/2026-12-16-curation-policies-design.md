@@ -34,10 +34,10 @@ then edits `Cargo.toml` or `Cargo.lock` to use another version or crate.
      N months ago. Default N = 18. Older versions of a crate that has a
      newer release are never `stale`.
    - `single_version`: the crate has exactly one published version.
-4. CVE relaxation: an `immature` block is lifted when the version fixes a
-   RustSec advisory that affects another version of the same crate that
-   curator has cached. Optionally restricted to a minimum CVSS score
-   (default: any score).
+4. CVE relaxation: an `immature` block is lifted when the version is the first
+   cached release that fixes a RustSec advisory that affects another version
+   of the same crate that curator has cached. Optionally restricted to a
+   minimum CVSS score (default: any score).
 5. Waivers: an admin can exempt one crate version (or a whole crate, or a
    version requirement such as `^1.2`) in one repository from one rule or
    from all rules, with a reason and an optional expiry.
@@ -158,9 +158,14 @@ Rule semantics:
   yanked ones.
 - `immature`: publish date within N days. When the publish date is unknown,
   the rule does not block (see "Failure behavior").
-- CVE relaxation applies only to `immature`, and only when the version is in
-  the `patched` set of an advisory whose affected versions include at least
-  one cached version of the same crate.
+- CVE relaxation applies only to `immature`. It applies when the version is
+  in the `patched` set of an advisory that counts as a vulnerability (kind
+  `vulnerability`, or `unsound` when the `vulnerable` rule's
+  `include_unsound` is on and enabled), whose affected versions include at
+  least one other cached version of the same crate, and when no older cached
+  version already satisfies that advisory's `patched` requirement. So the
+  first cached fixing release is relaxed, and a later one is not.
+  `unmaintained` and `notice` advisories never relax.
 - Waivers are checked last and remove matching reasons, recorded in the
   decision log. Expired and revoked waivers are ignored.
 - Rule precedence: rules never override each other except by waiver and

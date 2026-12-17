@@ -146,10 +146,14 @@ Five rules run by default. Each rule can be turned on or off, and set to
 | `single_version` | on, enforce                       | the crate has exactly one cached version.                                                                              |
 | `immature`       | on, enforce, `min_age_days = 2`   | it was published less than 2 days ago. With no known publish date, the time curator first saw the version is used.     |
 
-Withdrawn advisories never block. A version that fixes a vulnerability which
-also affects another cached version is not blocked by `immature` (CVE
-relaxation, `relax_cve`, on by default). Set `relax_min_cvss` to a CVSS score to
-relax only for advisories at or above that score. It is unset by default.
+Withdrawn advisories never block. CVE relaxation (`relax_cve`, on by default)
+lifts an `immature` block for the first cached release that fixes a RustSec
+vulnerability which also affects another cached version. Only vulnerability
+advisories count, plus unsound ones when `vulnerable` has `include_unsound`
+set. Unmaintained and notice advisories never relax. A later release that
+follows an earlier fixing release stays subject to `immature`. Set
+`relax_min_cvss` to a CVSS score to relax only for advisories at or above that
+score. It is unset by default.
 
 **Dry run.** A rule in `dry_run` mode lists the versions it would block, in
 `curation evaluate` and the web UI. It changes nothing that cargo sees: the
