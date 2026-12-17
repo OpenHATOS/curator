@@ -317,4 +317,34 @@ describe('crate page', () => {
     dialogButton('Release name').click()
     await vi.waitFor(() => expect(deletes).toEqual(['DELETE']))
   })
+
+  it('version_table_shows_the_policy_badge_with_its_reasons', async () => {
+    registerEndpoint('/api/v1/admin/repos/crates-io', () => remoteRepo)
+    registerEndpoint('/api/v1/admin/repos/crates-io/crates/serde', () => ({
+      ...detail('crates-io', [
+        version({
+          version: '0.9.34',
+          policy: 'blocked',
+          blocked_reasons: [
+            {
+              rule: 'vulnerable',
+              message: 'serde 0.9.34 is affected by RUSTSEC-2099-0012',
+              advisory_id: 'RUSTSEC-2099-0012',
+              used_fallback_date: false,
+            },
+          ],
+        }),
+        version({ version: '1.0.0', policy: 'allowed' }),
+      ]),
+    }))
+
+    const wrapper = await mountPage('/crates/crates-io/serde')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('1.0.0'))
+
+    const rowText = (value: string) =>
+      wrapper.findAll('tbody tr').find((row) => row.text().includes(value))!.text()
+    expect(rowText('0.9.34')).toContain('blocked')
+    expect(rowText('0.9.34')).toContain('RUSTSEC-2099-0012')
+    expect(rowText('1.0.0')).not.toContain('blocked')
+  })
 })

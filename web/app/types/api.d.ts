@@ -740,14 +740,24 @@ export interface components {
         };
         /** @description One version of a crate. */
         CrateVersion: {
+            /** @description Reasons the policy blocks this version. Empty when it is not blocked, and always empty on local repos. */
+            blocked_reasons?: components["schemas"]["ReasonView"][];
             cached: boolean;
             cksum: string;
+            /** @description Reasons from dry-run rules. They never block. */
+            dry_run_reasons?: components["schemas"]["ReasonView"][];
             /** Format: date-time */
             fetched_at?: string | null;
+            /**
+             * @description How the curation policy treats this version. Absent on local repos, which are never gated.
+             */
+            policy?: components["schemas"]["PolicyState"];
             /** Format: date-time */
             published_at?: string | null;
             upstream_yanked: boolean;
             version: string;
+            /** @description Reasons that a waiver lifted. */
+            waived_reasons?: components["schemas"]["ReasonView"][];
             yank_override?: boolean | null;
             yanked: boolean;
         };
@@ -929,6 +939,11 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        /**
+         * @description How the curation policy treats one cached version. A blocking reason outranks a dry-run hit, which outranks a waived one.
+         * @enum {string}
+         */
+        PolicyState: "allowed" | "blocked" | "dry_run" | "waived";
         /** @description One reason a rule gave for a verdict. */
         ReasonView: {
             advisory_id?: string | null;

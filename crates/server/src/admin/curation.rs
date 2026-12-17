@@ -380,7 +380,7 @@ pub struct EvaluateParams {
 }
 
 /// Reason views for one verdict list.
-fn reason_views(reasons: &[Reason]) -> Vec<ReasonView> {
+pub(super) fn reason_views(reasons: &[Reason]) -> Vec<ReasonView> {
     reasons
         .iter()
         .map(|reason| ReasonView {

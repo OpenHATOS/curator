@@ -48,6 +48,7 @@ const sections = computed<NavSection[]>(() => [
     heading: 'Server',
     items: [
       { label: 'Cargo setup', to: '/setup', icon: 'i-lucide-terminal', ownerOnly: false },
+      { label: 'Curation', to: '/curation', icon: 'i-lucide-shield-check', ownerOnly: true },
       { label: 'Settings', to: '/settings', icon: 'i-lucide-settings', ownerOnly: true },
     ],
   },

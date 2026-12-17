@@ -332,6 +332,92 @@ async fn crate_detail_shows_effective_yank(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn crate_detail_carries_policy_state_and_reasons(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["0.9.34", "1.0.0"]).await;
+    insert_advisory(
+        &pool,
+        "RUSTSEC-2099-0012",
+        "serde",
+        "vulnerability",
+        &[">=1.0.0"],
+    )
+    .await;
+    quiet_fresh_crate_rules(&app).await;
+    // The detail answers through the remote index, so the upstream must serve both versions.
+    let mut lines = String::new();
+    for vers in ["0.9.34", "1.0.0"] {
+        let line = json!({ "name": "serde", "vers": vers, "deps": [], "cksum": "00", "features": {}, "yanked": false });
+        lines.push_str(&line.to_string());
+        lines.push('\n');
+    }
+    Mock::given(method("GET"))
+        .and(path("/se/rd/serde"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(lines))
+        .mount(&app.upstream)
+        .await;
+    let detail_path = "/api/v1/admin/repos/crates-io/crates/serde";
+
+    let (status, detail) = get(&app, detail_path).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let old = &detail["versions"][0];
+    assert_eq!(old["version"], "0.9.34");
+    assert_eq!(old["policy"], "blocked");
+    assert_eq!(rule_names(&old["blocked_reasons"]), ["vulnerable"]);
+    assert_eq!(
+        old["blocked_reasons"][0]["advisory_id"],
+        "RUSTSEC-2099-0012"
+    );
+    assert_eq!(old["dry_run_reasons"], json!([]));
+    assert_eq!(old["waived_reasons"], json!([]));
+    let fixed = &detail["versions"][1];
+    assert_eq!(fixed["version"], "1.0.0");
+    assert_eq!(fixed["policy"], "allowed");
+    assert_eq!(fixed["blocked_reasons"], json!([]));
+
+    // A dry-run rule reports its reasons without blocking.
+    let (status, body) = put_rule(&app, "vulnerable", true, "dry_run", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, detail) = get(&app, detail_path).await;
+    let old = &detail["versions"][0];
+    assert_eq!(old["policy"], "dry_run");
+    assert_eq!(old["blocked_reasons"], json!([]));
+    assert_eq!(rule_names(&old["dry_run_reasons"]), ["vulnerable"]);
+
+    // A waiver lifts the firing rule, and the reasons say so.
+    let (status, body) = put_rule(&app, "vulnerable", true, "enforce", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{CURATION}/waivers"),
+        Some(json!({
+            "repo": "crates-io",
+            "crate": "serde",
+            "rule": "vulnerable",
+            "version_req": "=0.9.34",
+            "reason": "vetted by the team",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, detail) = get(&app, detail_path).await;
+    let old = &detail["versions"][0];
+    assert_eq!(old["policy"], "waived");
+    assert_eq!(old["blocked_reasons"], json!([]));
+    assert_eq!(rule_names(&old["waived_reasons"]), ["vulnerable"]);
+
+    // Local repos are never gated: no policy, and no reasons.
+    publish(&app, "private", "demo", "0.1.0", "[]", &app.admin_token).await;
+    let (_, detail) = get(&app, "/api/v1/admin/repos/private/crates/demo").await;
+    let version = &detail["versions"][0];
+    assert!(version.get("policy").is_none(), "{version}");
+    assert_eq!(version["blocked_reasons"], json!([]));
+    assert_eq!(version["dry_run_reasons"], json!([]));
+    assert_eq!(version["waived_reasons"], json!([]));
+}
+
+#[sqlx::test]
 async fn yank_override_on_local_rejected_400(pool: PgPool) {
     let app = spawn(pool).await;
     let response = publish(&app, "private", "demo", "0.1.0", "[]", &app.admin_token).await;

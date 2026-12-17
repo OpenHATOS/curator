@@ -109,6 +109,36 @@ pub struct CrateVersion {
     pub fetched_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published_at: Option<DateTime<Utc>>,
+    /// How the curation policy treats this version. Absent on local repos,
+    /// which are never gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyState>,
+    /// Reasons the policy blocks this version. Empty when it is not blocked,
+    /// and always empty on local repos.
+    #[serde(default)]
+    pub blocked_reasons: Vec<ReasonView>,
+    /// Reasons from dry-run rules. They never block.
+    #[serde(default)]
+    pub dry_run_reasons: Vec<ReasonView>,
+    /// Reasons that a waiver lifted.
+    #[serde(default)]
+    pub waived_reasons: Vec<ReasonView>,
+}
+
+/// How the curation policy treats one cached version. A blocking reason
+/// outranks a dry-run hit, which outranks a waived one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum PolicyState {
+    /// No rule fires for the version.
+    Allowed,
+    /// An enforcing rule blocks the version.
+    Blocked,
+    /// Only dry-run rules fire. Nothing is blocked.
+    DryRun,
+    /// Rules fire, and a waiver lifts every one of them.
+    Waived,
 }
 
 /// A crate with all of its versions.

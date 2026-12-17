@@ -165,7 +165,7 @@ test('responsive layout and dark gallery theme at 1440, 1280, and 390', async ({
 
   for (const width of [1440, 1280, 390]) {
     await page.setViewportSize({ width, height: 844 })
-    for (const path of ['/', '/repos', '/repos/rust', '/crates', '/tokens', '/audit', '/setup', '/settings']) {
+    for (const path of ['/', '/repos', '/repos/rust', '/crates', '/tokens', '/audit', '/curation', '/setup', '/settings']) {
       await page.goto(path)
       await expect(page.locator('h1')).toBeVisible()
       const metrics = await page.evaluate(() => ({

@@ -112,6 +112,11 @@ function overrideItems(version: CrateVersion) {
   ]
 }
 
+/** Whether the policy says something about the version. An allowed version or a local repo shows nothing. */
+function hasPolicyBadge(version: CrateVersion): boolean {
+  return version.policy === 'blocked' || version.policy === 'dry_run' || version.policy === 'waived'
+}
+
 // The server's spelling of the crate name, which can differ in case from the URL.
 const displayName = computed(() => detail.value?.name ?? crateName.value)
 
@@ -227,13 +232,22 @@ async function releaseName() {
           >
             <td class="block font-mono text-xs font-medium text-[var(--ui-text-highlighted)] sm:table-cell sm:px-4 sm:py-2.5">{{ version.version }}</td>
             <td class="block justify-self-end sm:table-cell sm:px-4 sm:py-2.5">
-              <UBadge
-                v-if="yankBadge(version)"
-                :label="yankBadge(version)!.label"
-                :color="yankBadge(version)!.color"
-                variant="subtle"
-              />
-              <span v-else class="text-xs text-[var(--ui-text-dimmed)]">—</span>
+              <div class="flex flex-wrap items-center justify-end gap-1.5">
+                <UBadge
+                  v-if="yankBadge(version)"
+                  :label="yankBadge(version)!.label"
+                  :color="yankBadge(version)!.color"
+                  variant="subtle"
+                />
+                <PolicyBadge
+                  v-if="hasPolicyBadge(version)"
+                  :policy="version.policy"
+                  :blocked-reasons="version.blocked_reasons ?? []"
+                  :dry-run-reasons="version.dry_run_reasons ?? []"
+                  :waived-reasons="version.waived_reasons ?? []"
+                />
+                <span v-if="!yankBadge(version) && !hasPolicyBadge(version)" class="text-xs text-[var(--ui-text-dimmed)]">—</span>
+              </div>
             </td>
             <td class="hidden text-[var(--ui-text)] sm:table-cell sm:px-4 sm:py-2.5">{{ version.cached ? 'yes' : 'no' }}</td>
             <td class="block min-w-0 sm:table-cell sm:px-4 sm:py-2.5">

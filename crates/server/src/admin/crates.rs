@@ -11,13 +11,18 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use curator_core::api::{CrateDetail, CrateSummary, CrateVersion, Page, RepoKind, YankOverride};
+use curator_core::api::{
+    CrateDetail, CrateSummary, CrateVersion, Page, PolicyState, RepoKind, YankOverride,
+};
 use serde::Deserialize;
 use sqlx::FromRow;
 
-use super::{admin_actor, crate_name_lower, internal, reader, repo_by_name, window};
+use super::{
+    admin_actor, crate_name_lower, curation::reason_views, internal, reader, repo_by_name, window,
+};
 use crate::{
     auth::{MaybePrincipal, ReadPrincipal},
+    curation::{Verdict, engine},
     error::AppError,
     repos::{
         IndexAnswer, local, member_index,
@@ -225,17 +230,40 @@ pub async fn crate_detail(
     .await
     .map_err(internal)?;
 
+    // Only remote repos are gated, so only their versions carry a policy.
+    let gated = owner.kind == RepoKind::Remote;
+    let mut verdicts: HashMap<String, Verdict> = if gated {
+        engine::evaluate_crate(&state, &owner, &name_lower)
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
     let versions: Vec<CrateVersion> = rows
         .into_iter()
-        .map(|row| CrateVersion {
-            yanked: row.yank_override.unwrap_or(row.upstream_yanked),
-            version: row.version,
-            cksum: row.cksum,
-            upstream_yanked: row.upstream_yanked,
-            yank_override: row.yank_override,
-            cached: row.cached,
-            fetched_at: row.fetched_at,
-            published_at: row.published_at,
+        .map(|row| {
+            let verdict = if gated {
+                verdicts.remove(&row.version).unwrap_or_default()
+            } else {
+                Verdict::default()
+            };
+            CrateVersion {
+                yanked: row.yank_override.unwrap_or(row.upstream_yanked),
+                cksum: row.cksum,
+                upstream_yanked: row.upstream_yanked,
+                yank_override: row.yank_override,
+                cached: row.cached,
+                fetched_at: row.fetched_at,
+                published_at: row.published_at,
+                policy: gated.then(|| policy_state(&verdict)),
+                blocked_reasons: reason_views(&verdict.blocked),
+                dry_run_reasons: reason_views(&verdict.dry_run),
+                waived_reasons: reason_views(&verdict.waived),
+                version: row.version,
+            }
         })
         .collect();
     Ok(Json(CrateDetail {
@@ -244,6 +272,20 @@ pub async fn crate_detail(
         tombstone: versions.is_empty(),
         versions,
     }))
+}
+
+/// The policy state of one version. A blocking reason outranks a dry-run hit,
+/// which outranks a waived one.
+fn policy_state(verdict: &Verdict) -> PolicyState {
+    if verdict.is_blocked() {
+        PolicyState::Blocked
+    } else if !verdict.dry_run.is_empty() {
+        PolicyState::DryRun
+    } else if !verdict.waived.is_empty() {
+        PolicyState::Waived
+    } else {
+        PolicyState::Allowed
+    }
 }
 
 /// `DELETE /api/v1/admin/repos/{name}/crates/{crate}`: release a crate name
