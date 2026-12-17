@@ -6,11 +6,11 @@ use std::{
     collections::HashMap,
     future::IntoFuture,
     io::Write,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use url::Url;
 
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
     config::{Config, GithubConfig},
     github::crypto::Sealer,
     repos::model::{default_remote_settings, get_repo, update_settings},
-    state::AppState,
+    state::{AppState, Clock},
 };
 use curator_core::{api::Me, name::index_path, scope::Scope};
 use reqwest::{StatusCode, header};
@@ -54,6 +54,24 @@ pub struct TestApp {
     pub advisory_db: MockServer,
     /// The same state the server runs with, for tests that call library functions directly.
     pub state: AppState,
+    /// The time the app's clock reads, when the app was spawned with
+    /// [`spawn_with_clock`]. `None` means the real clock.
+    pub clock_handle: Option<Arc<Mutex<DateTime<Utc>>>>,
+}
+
+impl TestApp {
+    /// Moves the app's clock to `at`. Takes effect on the next policy evaluation.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the app was not spawned with [`spawn_with_clock`].
+    pub fn set_clock(&self, at: DateTime<Utc>) {
+        let handle = self
+            .clock_handle
+            .as_ref()
+            .expect("app was spawned with the real clock; use spawn_with_clock");
+        *handle.lock().expect("clock lock") = at;
+    }
 }
 
 impl Drop for TestApp {
@@ -74,7 +92,14 @@ pub async fn spawn(pool: PgPool) -> TestApp {
 }
 
 pub async fn spawn_with(pool: PgPool, customize: impl FnOnce(&mut Config)) -> TestApp {
-    spawn_inner(pool, |config, _base| customize(config)).await
+    spawn_inner(pool, None, |config, _base| customize(config)).await
+}
+
+/// Like [`spawn`], with the app's clock held at `start` until the test moves
+/// it with [`TestApp::set_clock`].
+pub async fn spawn_with_clock(pool: PgPool, start: DateTime<Utc>) -> TestApp {
+    let handle = Arc::new(Mutex::new(start));
+    spawn_inner(pool, Some(handle), |_, _| {}).await
 }
 
 /// Like [`spawn`], with GitHub sign-in configured for `org`. The App's web and
@@ -95,7 +120,7 @@ pub async fn spawn_with_github_config(
     let github_url = Url::parse(&github.uri()).expect("mock URL");
     let mut github_config = test_github_config(org, &github_url);
     customize(&mut github_config);
-    let mut app = spawn_inner(pool, move |config, base| {
+    let mut app = spawn_inner(pool, None, move |config, base| {
         config.public_url = Some(Url::parse(base).expect("test base URL"));
         config.github = Some(github_config);
     })
@@ -118,8 +143,13 @@ pub fn test_github_config(org: &str, mock: &Url) -> GithubConfig {
 }
 
 /// Binds the listener first, so the config can name the base URL, then
-/// bootstraps and serves. `customize` gets the config and the base URL.
-async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) -> TestApp {
+/// bootstraps and serves. `customize` gets the config and the base URL. A
+/// `clock` replaces the real clock in the state the server runs with.
+async fn spawn_inner(
+    pool: PgPool,
+    clock: Option<Arc<Mutex<DateTime<Utc>>>>,
+    customize: impl FnOnce(&mut Config, &str),
+) -> TestApp {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
     let base = format!("http://{addr}");
@@ -162,7 +192,10 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         .expect("admin token");
 
     let github_authority = config.enabled_github().map(GithubConfig::authority);
-    let state = AppState::new(pool.clone(), config).expect("app state");
+    let mut state = AppState::new(pool.clone(), config).expect("app state");
+    if let Some(handle) = &clock {
+        state.clock = Clock::fixed(handle.clone());
+    }
     tokio::spawn(axum::serve(listener, build_router(state.clone())).into_future());
 
     TestApp {
@@ -175,6 +208,7 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         github_authority,
         advisory_db,
         state,
+        clock_handle: clock,
     }
 }
 

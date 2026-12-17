@@ -1,7 +1,11 @@
 //! Shared application state handed to every request handler.
 
-use std::sync::Arc;
+use std::{
+    fmt,
+    sync::{Arc, Mutex},
+};
 
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::{
@@ -10,6 +14,47 @@ use crate::{
     github::{self, crypto::Sealer},
     repos::{singleflight::SingleFlight, upstream::Upstream},
 };
+
+/// The current time, as the curation engine reads it. Production uses the
+/// system clock; tests can hold it at a time they choose.
+#[derive(Clone)]
+pub struct Clock(Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>);
+
+impl Clock {
+    /// The real clock.
+    #[must_use]
+    pub fn system() -> Self {
+        Self::from_fn(Utc::now)
+    }
+
+    /// A clock that asks `now` for the time on every read.
+    #[must_use]
+    pub fn from_fn(now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
+    /// A clock that reads `time`, so a test moves it by writing to the mutex.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a reader finds the mutex poisoned.
+    #[must_use]
+    pub fn fixed(time: Arc<Mutex<DateTime<Utc>>>) -> Self {
+        Self::from_fn(move || *time.lock().expect("clock lock"))
+    }
+
+    /// The current time.
+    #[must_use]
+    pub fn now(&self) -> DateTime<Utc> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for Clock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Clock").finish_non_exhaustive()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -26,6 +71,8 @@ pub struct AppState {
     pub github: Option<github::Client>,
     /// Seals GitHub tokens at rest. `Some` exactly when `github` is.
     pub sealer: Option<Arc<Sealer>>,
+    /// The time the curation engine evaluates policies at.
+    pub clock: Clock,
 }
 
 impl AppState {
@@ -57,6 +104,7 @@ impl AppState {
             blobs,
             github,
             sealer,
+            clock: Clock::system(),
         })
     }
 }

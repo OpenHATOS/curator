@@ -2,11 +2,13 @@
 
 use std::{io::Write, time::Duration};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use curator_core::name::index_path;
 use curator_server::{
     curation::{
-        ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams, dates, settings,
+        ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams,
+        advisory::normalize_crate_name,
+        dates, engine, settings,
         sync::{self, SyncOutcome},
         waivers::{self, NewWaiver, WaiverError},
     },
@@ -763,4 +765,373 @@ async fn list_filters_by_repo_and_hides_inactive_by_default(pool: PgPool) {
         .await
         .expect("list all repos");
     assert_eq!(all_repos.len(), 2, "active waivers from both repos");
+}
+
+// Policy engine
+
+/// A cached version for the engine tests: its version string, whether upstream
+/// yanked it, and its publish age in days (`None` leaves the date unknown).
+struct Cached<'a> {
+    version: &'a str,
+    yanked: bool,
+    age_days: Option<i64>,
+}
+
+/// Inserts crate `name` under `repo_id`, with one row per entry of `versions`,
+/// aged relative to `now`.
+async fn insert_crate(
+    pool: &PgPool,
+    repo_id: i64,
+    name: &str,
+    now: DateTime<Utc>,
+    versions: &[Cached<'_>],
+) -> i64 {
+    let crate_id: i64 = sqlx::query_scalar(
+        "INSERT INTO crates (repo_id, name, name_lower, normalized_name) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(repo_id)
+    .bind(name)
+    .bind(name.to_lowercase())
+    .bind(normalize_crate_name(name))
+    .fetch_one(pool)
+    .await
+    .expect("insert crate");
+    for version in versions {
+        let published_at = version
+            .age_days
+            .map(|days| now - chrono::Duration::days(days));
+        sqlx::query(
+            "INSERT INTO crate_versions \
+             (crate_id, version, version_key, index_line, cksum, upstream_yanked, published_at, first_seen_at) \
+             VALUES ($1, $2, $2, '{}'::jsonb, 'deadbeef', $3, $4, $5)",
+        )
+        .bind(crate_id)
+        .bind(version.version)
+        .bind(version.yanked)
+        .bind(published_at)
+        .bind(now)
+        .execute(pool)
+        .await
+        .expect("insert version");
+    }
+    crate_id
+}
+
+/// Inserts a vulnerability or unmaintained advisory for `crate_name` that is
+/// not fixed by the versions matching `patched`.
+async fn insert_advisory(pool: &PgPool, id: &str, crate_name: &str, kind: &str, patched: &[&str]) {
+    let patched: Vec<String> = patched.iter().map(|req| (*req).to_owned()).collect();
+    sqlx::query(
+        "INSERT INTO advisories \
+         (id, crate_name_lower, normalized_name, kind, title, date, patched) \
+         VALUES ($1, $2, $3, $4, $5, '2026-01-01', $6)",
+    )
+    .bind(id)
+    .bind(crate_name.to_lowercase())
+    .bind(normalize_crate_name(crate_name))
+    .bind(kind)
+    .bind(format!("{id} test advisory"))
+    .bind(patched)
+    .execute(pool)
+    .await
+    .expect("insert advisory");
+}
+
+/// Two serde versions, both over a year old, with an advisory that affects 0.9.34.
+async fn serde_with_vulnerable_old_version(app: &testing::TestApp) -> RepoRow {
+    let repo = crates_io(&app.pool).await;
+    let now = app.state.clock.now();
+    insert_crate(
+        &app.pool,
+        repo.id,
+        "serde",
+        now,
+        &[
+            Cached {
+                version: "0.9.34",
+                yanked: false,
+                age_days: Some(400),
+            },
+            Cached {
+                version: "1.0.0",
+                yanked: false,
+                age_days: Some(400),
+            },
+        ],
+    )
+    .await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.0"],
+    )
+    .await;
+    repo
+}
+
+#[sqlx::test]
+async fn evaluate_blocks_version_with_vulnerability_advisory(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+
+    let verdict = engine::evaluate(&app.state, &repo, "serde", "0.9.34")
+        .await
+        .expect("evaluate")
+        .expect("0.9.34 is cached");
+    assert!(verdict.is_blocked(), "{verdict:?}");
+    assert_eq!(verdict.blocked.len(), 1, "{verdict:?}");
+    assert_eq!(verdict.blocked[0].rule, RuleId::Vulnerable);
+    assert_eq!(
+        verdict.detail("serde", "0.9.34"),
+        "curator: serde 0.9.34 blocked: vulnerable (RUSTSEC-2099-0001)"
+    );
+
+    let fixed = engine::evaluate(&app.state, &repo, "serde", "1.0.0")
+        .await
+        .expect("evaluate")
+        .expect("1.0.0 is cached");
+    assert!(!fixed.is_blocked(), "{fixed:?}");
+}
+
+#[sqlx::test]
+async fn evaluate_applies_waiver_and_lists_it_under_waived(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+    waivers::create(
+        &app.pool,
+        NewWaiver {
+            repo_id: repo.id,
+            crate_name_lower: "serde".into(),
+            version_req: None,
+            rule: Some(RuleId::Vulnerable),
+            reason: "vetted by the team".into(),
+            expires_at: None,
+        },
+        "alice",
+    )
+    .await
+    .expect("create waiver");
+
+    let verdict = engine::evaluate(&app.state, &repo, "serde", "0.9.34")
+        .await
+        .expect("evaluate")
+        .expect("0.9.34 is cached");
+    assert!(!verdict.is_blocked(), "{verdict:?}");
+    assert!(verdict.blocked.is_empty(), "{verdict:?}");
+    assert_eq!(verdict.waived.len(), 1, "{verdict:?}");
+    assert_eq!(verdict.waived[0].rule, RuleId::Vulnerable);
+}
+
+#[sqlx::test]
+async fn dry_run_rule_reports_hit_but_does_not_block(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+    sqlx::query("UPDATE policy_rules SET mode = 'dry_run' WHERE rule = 'vulnerable'")
+        .execute(&app.pool)
+        .await
+        .expect("set dry run");
+
+    let verdict = engine::evaluate(&app.state, &repo, "serde", "0.9.34")
+        .await
+        .expect("evaluate")
+        .expect("0.9.34 is cached");
+    assert!(!verdict.is_blocked(), "{verdict:?}");
+    assert_eq!(verdict.dry_run.len(), 1, "{verdict:?}");
+    assert_eq!(verdict.dry_run[0].rule, RuleId::Vulnerable);
+}
+
+#[sqlx::test]
+async fn evaluate_crate_loads_all_versions_in_one_pass(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+    let now = app.state.clock.now();
+    insert_crate(
+        &app.pool,
+        repo.id,
+        "anyhow",
+        now,
+        &[Cached {
+            version: "1.0.0",
+            yanked: false,
+            age_days: Some(400),
+        }],
+    )
+    .await;
+
+    let verdicts = engine::evaluate_crate(&app.state, &repo, "serde")
+        .await
+        .expect("evaluate crate");
+    let versions: Vec<&str> = verdicts
+        .iter()
+        .map(|(version, _)| version.as_str())
+        .collect();
+    assert_eq!(
+        versions,
+        ["0.9.34", "1.0.0"],
+        "one verdict per serde version"
+    );
+}
+
+#[sqlx::test]
+async fn unknown_version_returns_none(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+
+    let verdict = engine::evaluate(&app.state, &repo, "serde", "9.9.9")
+        .await
+        .expect("evaluate");
+    assert!(verdict.is_none(), "{verdict:?}");
+
+    let missing = engine::evaluate_crate(&app.state, &repo, "no-such-crate")
+        .await
+        .expect("evaluate missing crate");
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[sqlx::test]
+async fn record_changes_writes_one_audit_row_per_transition(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+
+    let blocked = engine::evaluate_crate(&app.state, &repo, "serde")
+        .await
+        .expect("evaluate");
+    engine::record_changes(&app.state, &repo, "serde", &blocked)
+        .await
+        .expect("record first");
+    engine::record_changes(&app.state, &repo, "serde", &blocked)
+        .await
+        .expect("record same verdict again");
+
+    let transitions = |app: &testing::TestApp| {
+        let pool = app.pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT action, count(*) FROM audit_log \
+                 WHERE action IN ('curation.block', 'curation.unblock') \
+                 GROUP BY action ORDER BY action",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("count transitions")
+        }
+    };
+    assert_eq!(
+        transitions(&app).await,
+        [("curation.block".to_owned(), 1)],
+        "same verdict twice writes nothing new"
+    );
+
+    waivers::create(
+        &app.pool,
+        NewWaiver {
+            repo_id: repo.id,
+            crate_name_lower: "serde".into(),
+            version_req: None,
+            rule: None,
+            reason: "vetted by the team".into(),
+            expires_at: None,
+        },
+        "alice",
+    )
+    .await
+    .expect("create waiver");
+    let waived = engine::evaluate_crate(&app.state, &repo, "serde")
+        .await
+        .expect("evaluate after waiver");
+    engine::record_changes(&app.state, &repo, "serde", &waived)
+        .await
+        .expect("record after waiver");
+
+    assert_eq!(
+        transitions(&app).await,
+        [
+            ("curation.block".to_owned(), 1),
+            ("curation.unblock".to_owned(), 1),
+        ],
+        "the waiver is one more transition"
+    );
+}
+
+#[sqlx::test]
+async fn database_error_is_returned_not_swallowed(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+    sqlx::query("DROP TABLE advisories")
+        .execute(&app.pool)
+        .await
+        .expect("drop advisories");
+
+    let result = engine::evaluate_crate(&app.state, &repo, "serde").await;
+    assert!(
+        result.is_err(),
+        "a failed read must not allow the crate: {result:?}"
+    );
+}
+
+#[sqlx::test]
+async fn malformed_rule_params_are_an_error(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let repo = serde_with_vulnerable_old_version(&app).await;
+    sqlx::query(
+        r#"UPDATE policy_rules SET params = '{"min_age_days": "two"}' WHERE rule = 'immature'"#,
+    )
+    .execute(&app.pool)
+    .await
+    .expect("store malformed params");
+
+    let result = engine::evaluate_crate(&app.state, &repo, "serde").await;
+    assert!(
+        result.is_err(),
+        "malformed params must not silently fall back to defaults: {result:?}"
+    );
+}
+
+#[sqlx::test]
+async fn clock_seam_moves_immature_verdict_past_min_age(pool: PgPool) {
+    let start = Utc
+        .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
+        .single()
+        .expect("start");
+    let app = testing::spawn_with_clock(pool, start).await;
+    let repo = crates_io(&app.pool).await;
+    insert_crate(
+        &app.pool,
+        repo.id,
+        "serde",
+        start,
+        &[
+            Cached {
+                version: "0.9.0",
+                yanked: false,
+                age_days: Some(400),
+            },
+            Cached {
+                version: "1.0.0",
+                yanked: false,
+                age_days: Some(0),
+            },
+        ],
+    )
+    .await;
+
+    let young = engine::evaluate(&app.state, &repo, "serde", "1.0.0")
+        .await
+        .expect("evaluate young")
+        .expect("1.0.0 is cached");
+    assert!(young.is_blocked(), "published now, so immature: {young:?}");
+    assert_eq!(young.blocked[0].rule, RuleId::Immature);
+
+    app.set_clock(start + chrono::Duration::days(3));
+    let aged = engine::evaluate(&app.state, &repo, "serde", "1.0.0")
+        .await
+        .expect("evaluate aged")
+        .expect("1.0.0 is cached");
+    assert!(
+        !aged.is_blocked(),
+        "three days later it is past the minimum age: {aged:?}"
+    );
 }

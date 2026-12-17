@@ -4,6 +4,7 @@
 
 pub mod advisory;
 pub mod dates;
+pub mod engine;
 pub mod rules;
 pub mod settings;
 pub mod sync;
@@ -140,7 +141,7 @@ impl Verdict {
 
 /// Parameters of `immature`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ImmatureParams {
     /// Versions published fewer than this many days ago are blocked.
     pub min_age_days: i64,
@@ -162,7 +163,7 @@ impl Default for ImmatureParams {
 
 /// Parameters of `stale`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct StaleParams {
     /// The latest version is stale once it is older than this many months.
     pub max_age_months: i64,
@@ -176,7 +177,7 @@ impl Default for StaleParams {
 
 /// Parameters of `vulnerable`. The default (`false`) is the derived `bool` default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct VulnerableParams {
     /// Whether `unsound` advisories count as vulnerabilities.
     pub include_unsound: bool,
