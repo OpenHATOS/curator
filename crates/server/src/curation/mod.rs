@@ -2,6 +2,7 @@
 //! served by a remote repository. The design is in
 //! `docs/superpowers/specs/2026-12-16-curation-policies-design.md`.
 
+pub mod advisory;
 pub mod settings;
 
 use serde::{Deserialize, Serialize};

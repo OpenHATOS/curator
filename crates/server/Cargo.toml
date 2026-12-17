@@ -51,6 +51,8 @@ flate2 = { version = "1.1.11", optional = true }
 tar = { version = "0.4.47", optional = true }
 tempfile = { version = "3.27.0", optional = true }
 wiremock = { version = "0.6.5", optional = true }
+toml = "1.2.3"
+cvss = "3.0.0"
 
 [features]
 # Test harness for this crate's tests and for dependent crates' tests.
