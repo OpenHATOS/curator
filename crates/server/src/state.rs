@@ -65,7 +65,8 @@ pub struct AppState {
     pub singleflight: SingleFlight,
     /// Serialises GitHub role checks per user.
     pub role_checks: SingleFlight,
-    /// Runs one advisory sync at a time; concurrent triggers share the run.
+    /// Serialises advisory syncs: a call that arrives during a sync waits for
+    /// it, then runs its own.
     pub advisory_sync: SingleFlight,
     /// Paces the crates.io publish-date lookups for the whole process.
     pub date_gate: Arc<DateGate>,

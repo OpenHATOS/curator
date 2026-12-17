@@ -2594,3 +2594,129 @@ async fn crates_io_user_agent_comes_from_config(pool: PgPool) {
     api.verify().await;
     assert!(published(&app.pool, "serde").await[0].1.is_some());
 }
+
+#[sqlx::test]
+async fn startup_sync_runs_when_a_failed_first_sync_left_no_sync_time(pool: PgPool) {
+    // A failed first sync records a status row with no `synced_at`. The
+    // startup sync must still run, not wait a whole interval.
+    let app = testing::spawn_with(pool, |config| {
+        config.advisory_sync_interval_secs = 3600;
+    })
+    .await;
+    sqlx::query("INSERT INTO advisory_sync_state (id, status, error) VALUES (1, 'error', 'boom')")
+        .execute(&app.pool)
+        .await
+        .expect("failed first sync row");
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+
+    sync::spawn_loop(app.state.clone());
+
+    testing::wait_until(
+        &app.pool,
+        "SELECT synced_at IS NOT NULL FROM advisory_sync_state WHERE id = 1",
+        Duration::from_secs(10),
+    )
+    .await;
+    let stored = sync::status(&app.pool)
+        .await
+        .expect("read status")
+        .expect("sync recorded a status");
+    assert_eq!(stored.status, "ok");
+    assert_eq!(stored.advisory_count, 2);
+}
+
+/// A snapshot whose gzipped body is just over 64 MiB. The filler is
+/// incompressible, so the body stays that size, and it sits outside `crates/`.
+fn oversized_snapshot() -> Vec<u8> {
+    use std::io::Write;
+    let mut filler = vec![0_u8; 65 * 1024 * 1024];
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    for byte in &mut filler {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = state.to_le_bytes()[0];
+    }
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(u64::try_from(filler.len()).expect("filler length"));
+    header.set_mode(0o644);
+    archive
+        .append_data(
+            &mut header,
+            "advisory-db-main/filler.bin",
+            filler.as_slice(),
+        )
+        .expect("append filler");
+    // A real advisory too, so the only thing wrong with the snapshot is its size.
+    let advisory = advisory_file("RUSTSEC-2024-0001", "serde_yaml");
+    let mut header = tar::Header::new_gnu();
+    header.set_size(u64::try_from(advisory.len()).expect("advisory length"));
+    header.set_mode(0o644);
+    archive
+        .append_data(
+            &mut header,
+            "advisory-db-main/crates/serde_yaml/RUSTSEC-2024-0001.md",
+            advisory.as_bytes(),
+        )
+        .expect("append advisory");
+    let tar_bytes = archive.into_inner().expect("finish tar");
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    gzip.write_all(&tar_bytes).expect("gzip tar");
+    gzip.finish().expect("finish gzip")
+}
+
+#[sqlx::test]
+async fn oversized_download_fails_the_sync_and_keeps_old_rows(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    serve_advisory_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    sync::sync_once(&app.state).await.expect("first sync");
+
+    Mock::given(method("GET"))
+        .and(path(ADVISORY_DB_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(oversized_snapshot()))
+        .up_to_n_times(1)
+        .mount(&app.advisory_db)
+        .await;
+    let result = sync::sync_once(&app.state).await;
+    assert!(result.is_err(), "a download over 64 MiB must fail the sync");
+
+    let stored = sync::status(&app.pool)
+        .await
+        .expect("read status")
+        .expect("sync recorded a status");
+    assert_eq!(stored.status, "error");
+    assert_eq!(stored.advisory_count, 2, "the previous rows are kept");
+}
+
+#[sqlx::test]
+async fn oversized_advisory_file_is_skipped_and_the_rest_stored(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    // Still a valid advisory, but more than 1 MiB of description.
+    let oversized = format!(
+        "{}{}",
+        advisory_file("RUSTSEC-2024-0009", "tokio"),
+        "x".repeat(1024 * 1024 + 1)
+    );
+    serve_advisory_snapshot(
+        &app.advisory_db,
+        "\"v1\"",
+        &[
+            (
+                "serde_yaml/RUSTSEC-2024-0001.md",
+                advisory_file("RUSTSEC-2024-0001", "serde_yaml"),
+            ),
+            ("tokio/RUSTSEC-2024-0009.md", oversized),
+        ],
+    )
+    .await;
+
+    let outcome = sync::sync_once(&app.state).await.expect("sync");
+
+    assert_eq!(outcome.advisories, 1);
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM advisories ORDER BY id")
+        .fetch_all(&app.pool)
+        .await
+        .expect("advisory ids");
+    assert_eq!(ids, ["RUSTSEC-2024-0001"]);
+}

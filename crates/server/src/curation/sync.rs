@@ -17,6 +17,15 @@ use sqlx::PgPool;
 use super::advisory::{Advisory, AdvisoryKind, parse_advisory};
 use crate::state::AppState;
 
+/// The largest advisory database download the sync accepts. A larger body
+/// fails the sync, and the stored advisories stay.
+const MAX_TARBALL_BYTES: u64 = 64 * 1024 * 1024;
+/// The largest advisory file the sync parses. A larger file is skipped with a
+/// warning, and the rest of the snapshot is stored.
+const MAX_ENTRY_BYTES: u64 = 1024 * 1024;
+/// The longest wait before a failed sync is retried.
+const FAILED_RETRY: Duration = Duration::from_secs(600);
+
 /// What a sync that reached upstream did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncOutcome {
@@ -64,9 +73,11 @@ pub async fn sync_once(state: &AppState) -> Result<SyncOutcome> {
         .await
 }
 
-/// Starts the background sync. When no sync has ever recorded a status, one
-/// runs now. After that one runs every `advisory_sync_interval_secs`. An
-/// interval of `0` starts nothing.
+/// Starts the background sync. A sync that has never succeeded runs now, and
+/// so does one whose last recorded run failed before it succeeded. After a
+/// success the next run is one `advisory_sync_interval_secs` away, and after a
+/// failure it comes sooner (see [`next_wait`]). An interval of `0` starts
+/// nothing.
 pub fn spawn_loop(state: AppState) {
     let interval = Duration::from_secs(state.config.advisory_sync_interval_secs);
     if interval.is_zero() {
@@ -74,18 +85,33 @@ pub fn spawn_loop(state: AppState) {
         return;
     }
     tokio::spawn(async move {
-        match status(&state.pool).await {
-            Ok(Some(_)) => {}
-            Ok(None) => run_logged(&state).await,
+        let mut wait = match status(&state.pool).await {
+            Ok(Some(SyncStatus {
+                synced_at: Some(_), ..
+            })) => interval,
+            Ok(_) => Duration::ZERO,
             Err(err) => {
                 tracing::warn!(error = %format!("{err:#}"), "cannot read advisory sync state");
+                interval
             }
-        }
+        };
         loop {
-            tokio::time::sleep(interval).await;
-            run_logged(&state).await;
+            tokio::time::sleep(wait).await;
+            let succeeded = run_logged(&state).await;
+            wait = next_wait(interval, succeeded);
         }
     });
+}
+
+/// The wait before the next run. A failed run retries after the shorter of the
+/// interval and [`FAILED_RETRY`], so an outage does not leave the advisories
+/// stale for a whole interval.
+fn next_wait(interval: Duration, succeeded: bool) -> Duration {
+    if succeeded {
+        interval
+    } else {
+        interval.min(FAILED_RETRY)
+    }
 }
 
 /// Reads the last sync's status, or `None` when no sync has recorded one.
@@ -112,13 +138,19 @@ pub async fn status(pool: &PgPool) -> Result<Option<SyncStatus>> {
     }))
 }
 
-async fn run_logged(state: &AppState) {
-    if let Ok(outcome) = sync_once(state).await {
-        tracing::info!(
-            advisories = outcome.advisories,
-            changed = outcome.changed,
-            "advisory sync finished"
-        );
+/// Runs one sync and logs its outcome. Returns whether it succeeded. A failure
+/// is already logged by [`sync_once`].
+async fn run_logged(state: &AppState) -> bool {
+    match sync_once(state).await {
+        Ok(outcome) => {
+            tracing::info!(
+                advisories = outcome.advisories,
+                changed = outcome.changed,
+                "advisory sync finished"
+            );
+            true
+        }
+        Err(_) => false,
     }
 }
 
@@ -157,7 +189,7 @@ async fn fetch_and_store(state: &AppState) -> Result<SyncOutcome> {
         .get(ETAG)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = response.bytes().await.context("read advisory database")?;
+    let body = read_capped(response, MAX_TARBALL_BYTES).await?;
     let advisories = tokio::task::spawn_blocking(move || parse_snapshot(&body))
         .await
         .context("parse advisory database")??;
@@ -175,8 +207,22 @@ async fn fetch_and_store(state: &AppState) -> Result<SyncOutcome> {
     })
 }
 
-/// Parses every advisory file in a snapshot. A file that does not parse is
-/// skipped with a warning, so one bad file does not fail the sync.
+/// Reads a response body, failing once it grows past `limit` bytes.
+async fn read_capped(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("read advisory database")? {
+        let total = u64::try_from(body.len() + chunk.len()).unwrap_or(u64::MAX);
+        if total > limit {
+            bail!("advisory database is larger than {limit} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Parses every advisory file in a snapshot. A file that does not parse, or
+/// is larger than [`MAX_ENTRY_BYTES`], is skipped with a warning, so one bad
+/// file does not fail the sync.
 fn parse_snapshot(tarball: &[u8]) -> Result<Vec<Advisory>> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tarball));
     let mut advisories = Vec::new();
@@ -190,8 +236,16 @@ fn parse_snapshot(tarball: &[u8]) -> Result<Vec<Advisory>> {
             continue;
         }
         let mut text = String::new();
-        if let Err(err) = entry.read_to_string(&mut text) {
+        // One byte past the limit tells an oversized file from one at the limit.
+        if let Err(err) = (&mut entry)
+            .take(MAX_ENTRY_BYTES + 1)
+            .read_to_string(&mut text)
+        {
             tracing::warn!(path = %path.display(), error = %err, "skipping unreadable advisory file");
+            continue;
+        }
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_ENTRY_BYTES {
+            tracing::warn!(path = %path.display(), "skipping advisory file over 1 MiB");
             continue;
         }
         match parse_advisory(&text) {
@@ -294,5 +348,21 @@ const fn kind_name(kind: AdvisoryKind) -> &'static str {
         AdvisoryKind::Unmaintained => "unmaintained",
         AdvisoryKind::Unsound => "unsound",
         AdvisoryKind::Notice => "notice",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_run_retries_after_the_shorter_of_interval_and_ten_minutes() {
+        let six_hours = Duration::from_secs(21_600);
+        assert_eq!(next_wait(six_hours, false), Duration::from_secs(600));
+        assert_eq!(
+            next_wait(Duration::from_secs(300), false),
+            Duration::from_secs(300)
+        );
+        assert_eq!(next_wait(six_hours, true), six_hours);
     }
 }

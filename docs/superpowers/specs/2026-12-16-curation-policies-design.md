@@ -190,10 +190,14 @@ Rule semantics:
 - Source: the `rustsec/advisory-db` GitHub repository, fetched as a tarball
   of `main` (no git dependency), parsing `crates/*/RUSTSEC-*.md` TOML front
   matter. The ETag/commit SHA is stored so unchanged syncs are cheap.
-- Runs at startup if never synced, then every 6 hours (configurable, with
-  `advisory_sync_interval_secs` in the config), and on
-  `POST /api/v1/admin/curation/advisories/sync`. Single-flight, so concurrent
-  triggers share one run.
+- Runs at startup if never synced (a failed first sync counts as never
+  synced), then every 6 hours (configurable, with
+  `advisory_sync_interval_secs` in the config). After a failed run it retries
+  after the shorter of the interval and 10 minutes. Also runs on
+  `POST /api/v1/admin/curation/advisories/sync`. Syncs are serialised: a call
+  that arrives during a sync waits for it, then runs its own.
+- Size caps: a download over 64 MiB fails the sync and keeps the stored rows.
+  An advisory file over 1 MiB is skipped with a warning.
 - Upserts advisories and removes ones that vanish. The advisory DB is public
   data; the fetch uses a generic client name.
 - Sync failure never disables enforcement; the last good data stays.
