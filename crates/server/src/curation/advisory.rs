@@ -136,10 +136,13 @@ pub fn parse_advisory(text: &str) -> Result<Advisory> {
     })
 }
 
-/// The name as the index keys it: lowercase, with `_` replaced by `-`.
+/// The name as the crates table stores it in `normalized_name`: lowercase, with
+/// `-` replaced by `_`. This must equal
+/// [`curator_core::name::CrateName::normalized`]. It delegates to
+/// [`curator_core::name::normalize`], the one place the rule lives.
 #[must_use]
 pub fn normalize_crate_name(name: &str) -> String {
-    name.to_lowercase().replace('_', "-")
+    curator_core::name::normalize(name)
 }
 
 /// Splits the first fenced `toml` block from the rest of the file.
@@ -227,7 +230,7 @@ Long description of the problem.
         assert_eq!(advisory.id, "RUSTSEC-2024-0001");
         assert_eq!(advisory.kind, AdvisoryKind::Vulnerability);
         assert_eq!(advisory.crate_name_lower, "serde_yaml");
-        assert_eq!(advisory.normalized_name, "serde-yaml");
+        assert_eq!(advisory.normalized_name, "serde_yaml");
         assert_eq!(advisory.date, "2024-03-25");
         assert_eq!(advisory.title, "Heap overflow in serde_yaml");
         assert_eq!(advisory.description, "Long description of the problem.");
@@ -349,8 +352,17 @@ Long description of the problem.
         let dashed =
             parse_advisory(&VULNERABILITY.replace("serde_yaml\"", "serde-yaml\"")).unwrap();
         assert_eq!(underscored.normalized_name, dashed.normalized_name);
-        assert_eq!(normalize_crate_name("Serde_YAML"), "serde-yaml");
+        assert_eq!(normalize_crate_name("Serde_YAML"), "serde_yaml");
         assert_eq!(dashed.crate_name_lower, "serde-yaml");
+    }
+
+    #[test]
+    fn normalize_crate_name_equals_crate_name_normalized() {
+        use curator_core::name::CrateName;
+        for name in ["Serde_YAML", "serde-yaml", "serde_json", "a-b_c"] {
+            let expected = CrateName::parse(name).unwrap().normalized();
+            assert_eq!(normalize_crate_name(name), expected, "{name}");
+        }
     }
 
     #[test]

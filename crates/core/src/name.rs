@@ -65,8 +65,17 @@ impl CrateName {
     /// this form are treated as the same crate.
     #[must_use]
     pub fn normalized(&self) -> String {
-        self.lower().replace('-', "_")
+        normalize(&self.0)
     }
+}
+
+/// The normalized form of a crate name: lowercase, with `-` replaced by `_`.
+/// [`CrateName::normalized`] is this function applied to a valid name. Use
+/// it for any name that may not be a valid [`CrateName`], such as an advisory
+/// package, so that lookups match the `crates.normalized_name` column.
+#[must_use]
+pub fn normalize(name: &str) -> String {
+    name.to_ascii_lowercase().replace('-', "_")
 }
 
 /// Returns the sparse index path for a lowercase, valid crate name.

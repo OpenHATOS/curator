@@ -1114,9 +1114,9 @@ async fn enable_only(pool: &PgPool, enabled: &[RuleId]) {
     }
 }
 
-/// Serves `serde` from the mock upstream: one index line per version, each with
+/// Serves `name` from the mock upstream: one index line per version, each with
 /// the checksum of the `.crate` that is served for it.
-async fn mount_serde_upstream(upstream: &MockServer, versions: &[&str]) {
+async fn mount_upstream_crate(upstream: &MockServer, name: &str, versions: &[&str]) {
     Mock::given(method("GET"))
         .and(path("/config.json"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1126,10 +1126,10 @@ async fn mount_serde_upstream(upstream: &MockServer, versions: &[&str]) {
         .await;
     let mut lines = Vec::new();
     for vers in versions {
-        let bytes = testing::crate_bytes("serde", vers);
+        let bytes = testing::crate_bytes(name, vers);
         lines.push(
             json!({
-                "name": "serde",
+                "name": name,
                 "vers": vers,
                 "deps": [],
                 "cksum": hex::encode(Sha256::digest(&bytes)),
@@ -1139,30 +1139,45 @@ async fn mount_serde_upstream(upstream: &MockServer, versions: &[&str]) {
             .to_string(),
         );
         Mock::given(method("GET"))
-            .and(path(format!("/dl/serde/{vers}/download")))
+            .and(path(format!("/dl/{name}/{vers}/download")))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
             .mount(upstream)
             .await;
     }
     let body = format!("{}\n", lines.join("\n"));
     Mock::given(method("GET"))
-        .and(path(format!("/{}", index_path("serde"))))
+        .and(path(format!("/{}", index_path(name))))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .mount(upstream)
         .await;
 }
 
-/// Downloads `serde` `vers` through `repo`, with the admin token.
-async fn get_crate(app: &testing::TestApp, repo: &str, vers: &str) -> reqwest::Response {
+/// Serves `serde` from the mock upstream. See [`mount_upstream_crate`].
+async fn mount_serde_upstream(upstream: &MockServer, versions: &[&str]) {
+    mount_upstream_crate(upstream, "serde", versions).await;
+}
+
+/// Downloads `name` `vers` through `repo`, with the admin token.
+async fn download_crate(
+    app: &testing::TestApp,
+    repo: &str,
+    name: &str,
+    vers: &str,
+) -> reqwest::Response {
     reqwest::Client::new()
         .get(format!(
-            "{}/r/{repo}/api/v1/crates/serde/{vers}/download",
+            "{}/r/{repo}/api/v1/crates/{name}/{vers}/download",
             app.base
         ))
         .bearer_auth(&app.admin_token)
         .send()
         .await
         .expect("download request")
+}
+
+/// Downloads `serde` `vers` through `repo`, with the admin token.
+async fn get_crate(app: &testing::TestApp, repo: &str, vers: &str) -> reqwest::Response {
+    download_crate(app, repo, "serde", vers).await
 }
 
 /// The raw index file of `serde` through `repo`. Asserts a 200.
@@ -1617,6 +1632,119 @@ async fn waiver_applies_to_crate_spelled_differently_in_request(pool: PgPool) {
         .expect("0.9.34 is cached");
     assert!(!verdict.is_blocked(), "{verdict:?}");
     assert_eq!(verdict.waived.len(), 1, "{verdict:?}");
+}
+
+// Names with `-` or `_` must match the crates table's stored form, or the
+// policy finds nothing and fails open.
+
+#[sqlx::test]
+async fn download_blocked_for_crate_with_underscore_name(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_upstream_crate(&app.upstream, "serde_json", &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0004",
+        "serde_json",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+
+    let response = download_crate(&app, "crates-io", "serde_json", "1.0.0").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response.headers()["x-curator-policy"]
+            .to_str()
+            .expect("ascii header"),
+        "vulnerable"
+    );
+    let body = response.text().await.expect("body");
+    assert!(
+        body.contains("blocked: vulnerable (RUSTSEC-2099-0004)"),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn download_blocked_for_hyphen_crate_name_with_underscore_advisory(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_upstream_crate(&app.upstream, "serde-yaml", &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0005",
+        "serde_yaml",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+
+    let response = download_crate(&app, "crates-io", "serde-yaml", "1.0.0").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response.headers()["x-curator-policy"]
+            .to_str()
+            .expect("ascii header"),
+        "vulnerable"
+    );
+    let body = response.text().await.expect("body");
+    assert!(
+        body.contains("blocked: vulnerable (RUSTSEC-2099-0005)"),
+        "{body}"
+    );
+}
+
+#[sqlx::test]
+async fn admin_evaluate_blocks_underscore_and_hyphen_crates(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_upstream_crate(&app.upstream, "serde_json", &["1.0.0", "1.0.1"]).await;
+    mount_upstream_crate(&app.upstream, "serde-yaml", &["1.0.0", "1.0.1"]).await;
+    // Fetching the index caches the crate rows the way production stores them.
+    for name in ["serde_json", "serde-yaml"] {
+        let (status, text) =
+            testing::get_index(&app, "crates-io", name, Some(&app.admin_token)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0006",
+        "serde_json",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0007",
+        "serde_yaml",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+
+    for (name, advisory) in [
+        ("serde_json", "RUSTSEC-2099-0006"),
+        ("serde-yaml", "RUSTSEC-2099-0007"),
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!(
+                "{}/api/v1/admin/curation/evaluate?repo=crates-io&crate={name}&version=1.0.0",
+                app.base
+            ))
+            .bearer_auth(&app.admin_token)
+            .send()
+            .await
+            .expect("evaluate request");
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        let body: Value = response.json().await.expect("verdict JSON");
+        assert_eq!(body["is_blocked"], true, "{name}: {body}");
+        assert_eq!(
+            body["blocked"][0]["advisory_id"], advisory,
+            "{name}: {body}"
+        );
+    }
 }
 
 // Dependency graph. Edges are written the way the remote cache and publish
