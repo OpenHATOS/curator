@@ -19,6 +19,8 @@ pub struct AppState {
     pub singleflight: SingleFlight,
     /// Serialises GitHub role checks per user.
     pub role_checks: SingleFlight,
+    /// Runs one advisory sync at a time; concurrent triggers share the run.
+    pub advisory_sync: SingleFlight,
     pub blobs: Arc<dyn BlobStore>,
     /// The GitHub App client. `Some` exactly when `[github]` is enabled.
     pub github: Option<github::Client>,
@@ -51,6 +53,7 @@ impl AppState {
             upstream,
             singleflight: SingleFlight::default(),
             role_checks: SingleFlight::default(),
+            advisory_sync: SingleFlight::default(),
             blobs,
             github,
             sealer,

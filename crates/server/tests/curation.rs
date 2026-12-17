@@ -1,13 +1,24 @@
 //! Curation schema and rule settings, against a fresh migrated database.
 
+use std::io::Write;
+
 use chrono::{DateTime, Utc};
-use curator_server::curation::{
-    ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams, settings,
+use curator_server::{
+    curation::{
+        ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams, settings,
+        sync::{self, SyncOutcome},
+    },
+    testing,
 };
 use serde_json::json;
 use sqlx::PgPool;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
+};
 
 const MIGRATION: &str = include_str!("../migrations/0005_curation.sql");
+const ADVISORY_DB_PATH: &str = "/advisory-db/tar.gz";
 
 /// Inserts a repo, a crate and one version, and returns the version id.
 async fn insert_version(pool: &PgPool) -> i64 {
@@ -118,4 +129,171 @@ async fn save_upserts_one_rule(pool: PgPool) {
         .find(|rule| rule.rule == RuleId::Immature)
         .expect("immature rule");
     assert_eq!(stored, &updated);
+}
+
+/// A minimal advisory file: a front matter block, a title and a body.
+fn advisory(id: &str, package: &str) -> String {
+    format!(
+        "```toml\n[advisory]\nid = \"{id}\"\npackage = \"{package}\"\ndate = \"2024-03-25\"\n\n\
+         [versions]\npatched = [\">=1.0.0\"]\n```\n\n# Problem in {package}\n\nSomething is wrong.\n"
+    )
+}
+
+/// An advisory-db snapshot as a `tar.gz`. Each entry is `(path under crates/, body)`,
+/// below the top-level directory GitHub puts in every tarball.
+fn snapshot(files: &[(&str, String)]) -> Vec<u8> {
+    let mut archive = tar::Builder::new(Vec::new());
+    for (name, body) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(body.len()).expect("body length fits u64"));
+        header.set_mode(0o644);
+        archive
+            .append_data(
+                &mut header,
+                format!("advisory-db-main/crates/{name}"),
+                body.as_bytes(),
+            )
+            .expect("append entry");
+    }
+    let tar_bytes = archive.into_inner().expect("finish tar");
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&tar_bytes).expect("gzip tar");
+    gzip.finish().expect("finish gzip")
+}
+
+/// Serves `files` as one snapshot with `etag`. The mock answers one request, so
+/// the next mounted mock answers the one after.
+async fn serve_snapshot(advisory_db: &MockServer, etag: &str, files: &[(&str, String)]) {
+    Mock::given(method("GET"))
+        .and(path(ADVISORY_DB_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", etag)
+                .set_body_bytes(snapshot(files)),
+        )
+        .up_to_n_times(1)
+        .mount(advisory_db)
+        .await;
+}
+
+fn two_advisories() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "serde_yaml/RUSTSEC-2024-0001.md",
+            advisory("RUSTSEC-2024-0001", "serde_yaml"),
+        ),
+        (
+            "hyper/RUSTSEC-2024-0002.md",
+            advisory("RUSTSEC-2024-0002", "hyper"),
+        ),
+    ]
+}
+
+#[sqlx::test]
+async fn sync_stores_advisories(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+
+    let outcome = sync::sync_once(&app.state).await.expect("sync");
+    assert_eq!(
+        outcome,
+        SyncOutcome {
+            advisories: 2,
+            changed: true
+        }
+    );
+    let stored = sync::status(&app.pool)
+        .await
+        .expect("read status")
+        .expect("sync recorded a status");
+    assert_eq!(stored.status, "ok");
+    assert_eq!(stored.error, None);
+    assert_eq!(stored.advisory_count, 2);
+}
+
+#[sqlx::test]
+async fn sync_removes_advisories_missing_from_next_snapshot(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    sync::sync_once(&app.state).await.expect("first sync");
+
+    let kept = [two_advisories().remove(0)];
+    serve_snapshot(&app.advisory_db, "\"v2\"", &kept).await;
+    let outcome = sync::sync_once(&app.state).await.expect("second sync");
+    assert!(outcome.changed);
+
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM advisories ORDER BY id")
+        .fetch_all(&app.pool)
+        .await
+        .expect("read ids");
+    assert_eq!(ids, ["RUSTSEC-2024-0001"]);
+}
+
+#[sqlx::test]
+async fn sync_keeps_data_when_upstream_fails(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    sync::sync_once(&app.state).await.expect("first sync");
+
+    Mock::given(method("GET"))
+        .and(path(ADVISORY_DB_PATH))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&app.advisory_db)
+        .await;
+    let result = sync::sync_once(&app.state).await;
+    assert!(result.is_err(), "a 500 must fail the sync");
+
+    let stored = sync::status(&app.pool)
+        .await
+        .expect("read status")
+        .expect("sync recorded a status");
+    assert_eq!(stored.status, "error");
+    assert!(stored.error.is_some(), "the failure is recorded");
+    assert_eq!(stored.advisory_count, 2, "the previous rows stay");
+}
+
+#[sqlx::test]
+async fn sync_skips_malformed_file(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let mut files = two_advisories();
+    files.insert(
+        1,
+        (
+            "broken/RUSTSEC-2024-0009.md",
+            "no front matter in this file\n".to_owned(),
+        ),
+    );
+    serve_snapshot(&app.advisory_db, "\"v1\"", &files).await;
+
+    let outcome = sync::sync_once(&app.state).await.expect("sync");
+    assert_eq!(outcome.advisories, 2);
+    let stored = sync::status(&app.pool)
+        .await
+        .expect("read status")
+        .expect("sync recorded a status");
+    assert_eq!(stored.status, "ok");
+    assert_eq!(stored.advisory_count, 2);
+}
+
+#[sqlx::test]
+async fn sync_uses_etag(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    let first = sync::sync_once(&app.state).await.expect("first sync");
+    assert!(first.changed);
+
+    Mock::given(method("GET"))
+        .and(path(ADVISORY_DB_PATH))
+        .and(header("if-none-match", "\"v1\""))
+        .respond_with(ResponseTemplate::new(304))
+        .mount(&app.advisory_db)
+        .await;
+    let second = sync::sync_once(&app.state).await.expect("second sync");
+    assert_eq!(
+        second,
+        SyncOutcome {
+            advisories: 2,
+            changed: false
+        }
+    );
 }

@@ -18,6 +18,9 @@ const DEFAULT_ROLE_CHECK_INTERVAL_SECS: u64 = 3600;
 const DEFAULT_OUTAGE_GRACE_SECS: u64 = 86400;
 const DEFAULT_GITHUB_WEB_URL: &str = "https://github.com";
 const DEFAULT_GITHUB_API_URL: &str = "https://api.github.com";
+const DEFAULT_ADVISORY_DB_URL: &str =
+    "https://codeload.github.com/rustsec/advisory-db/tar.gz/refs/heads/main";
+const DEFAULT_ADVISORY_SYNC_INTERVAL_SECS: u64 = 21600;
 /// The number of keys that must all be set for GitHub sign-in.
 const GITHUB_LOGIN_KEYS: usize = 3;
 
@@ -37,6 +40,12 @@ pub struct Config {
     pub max_publish_bytes: usize,
     #[serde(default = "default_upstream_timeout_secs")]
     pub upstream_timeout_secs: u64,
+    /// Where the `RustSec` advisory database tarball is fetched from.
+    #[serde(default = "default_advisory_db_url")]
+    pub advisory_db_url: Url,
+    /// Seconds between advisory syncs. `0` disables the sync loop.
+    #[serde(default = "default_advisory_sync_interval_secs")]
+    pub advisory_sync_interval_secs: u64,
     #[serde(default)]
     pub admin_password: Option<String>,
     #[serde(default)]
@@ -167,6 +176,11 @@ impl fmt::Debug for Config {
             .field("static_dir", &self.static_dir)
             .field("max_publish_bytes", &self.max_publish_bytes)
             .field("upstream_timeout_secs", &self.upstream_timeout_secs)
+            .field("advisory_db_url", &self.advisory_db_url)
+            .field(
+                "advisory_sync_interval_secs",
+                &self.advisory_sync_interval_secs,
+            )
             .field(
                 "admin_password",
                 &self.admin_password.as_ref().map(|_| "<redacted>"),
@@ -207,6 +221,14 @@ fn default_max_publish_bytes() -> usize {
 
 fn default_upstream_timeout_secs() -> u64 {
     DEFAULT_UPSTREAM_TIMEOUT_SECS
+}
+
+fn default_advisory_db_url() -> Url {
+    Url::parse(DEFAULT_ADVISORY_DB_URL).expect("built-in advisory database URL is valid")
+}
+
+fn default_advisory_sync_interval_secs() -> u64 {
+    DEFAULT_ADVISORY_SYNC_INTERVAL_SECS
 }
 
 fn default_role_check_interval_secs() -> u64 {
@@ -305,6 +327,8 @@ mod tests {
             static_dir: None,
             max_publish_bytes: DEFAULT_MAX_PUBLISH_BYTES,
             upstream_timeout_secs: DEFAULT_UPSTREAM_TIMEOUT_SECS,
+            advisory_db_url: default_advisory_db_url(),
+            advisory_sync_interval_secs: DEFAULT_ADVISORY_SYNC_INTERVAL_SECS,
             admin_password: admin_password.map(str::to_owned),
             github: None,
         }

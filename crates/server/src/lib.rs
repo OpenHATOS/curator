@@ -132,6 +132,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     bootstrap::run(&pool, &config).await?;
     let listen_addr = config.listen_addr;
     let state = AppState::new(pool, config)?;
+    curation::sync::spawn_loop(state.clone());
     let listener = tokio::net::TcpListener::bind(listen_addr).await?;
     tracing::info!(%listen_addr, "curator-server listening");
     axum::serve(listener, build_router(state))

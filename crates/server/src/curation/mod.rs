@@ -4,6 +4,7 @@
 
 pub mod advisory;
 pub mod settings;
+pub mod sync;
 
 use serde::{Deserialize, Serialize};
 

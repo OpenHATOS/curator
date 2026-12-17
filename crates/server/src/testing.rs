@@ -49,6 +49,11 @@ pub struct TestApp {
     pub github: Option<MockServer>,
     /// Canonical authority string of the configured GitHub App, if enabled.
     pub github_authority: Option<String>,
+    /// The mock standing in for the `RustSec` advisory database. Serves
+    /// `/advisory-db/tar.gz`; unmatched requests get a 404.
+    pub advisory_db: MockServer,
+    /// The same state the server runs with, for tests that call library functions directly.
+    pub state: AppState,
 }
 
 impl Drop for TestApp {
@@ -120,6 +125,9 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
     let base = format!("http://{addr}");
     let data_dir = tempfile::tempdir().expect("temp data dir");
     let database_url = std::env::var("DATABASE_URL").unwrap_or_default();
+    let advisory_db = MockServer::start().await;
+    let advisory_db_url = Url::parse(&format!("{}/advisory-db/tar.gz", advisory_db.uri()))
+        .expect("advisory database URL");
     let mut config = Config {
         database_url,
         listen_addr: "127.0.0.1:0".parse().expect("listen addr"),
@@ -128,6 +136,9 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         static_dir: None,
         max_publish_bytes: 10 * 1024 * 1024,
         upstream_timeout_secs: 30,
+        advisory_db_url,
+        // The sync loop stays off in tests; tests call `sync_once` themselves.
+        advisory_sync_interval_secs: 0,
         admin_password: Some("test-pass".into()),
         github: None,
     };
@@ -150,7 +161,7 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
 
     let github_authority = config.enabled_github().map(GithubConfig::authority);
     let state = AppState::new(pool.clone(), config).expect("app state");
-    tokio::spawn(axum::serve(listener, build_router(state)).into_future());
+    tokio::spawn(axum::serve(listener, build_router(state.clone())).into_future());
 
     TestApp {
         base,
@@ -160,6 +171,8 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         upstream,
         github: None,
         github_authority,
+        advisory_db,
+        state,
     }
 }
 
