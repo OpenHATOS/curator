@@ -7,6 +7,10 @@ data_dir = "data"
 # static_dir = "web/dist"
 max_publish_bytes = 10485760
 upstream_timeout_secs = 30
+# advisory_db_url = "https://codeload.github.com/rustsec/advisory-db/tar.gz/refs/heads/main"
+# advisory_sync_interval_secs = 21600
+# crates_io_api_url = "https://crates.io"
+# publish_date_timeout_secs = 3
 # Required unless the [github] sign-in is fully configured. The server refuses to
 # start without one of the two.
 admin_password = "change-me"

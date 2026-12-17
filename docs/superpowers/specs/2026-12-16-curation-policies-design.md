@@ -305,11 +305,13 @@ default `enabled = false`.
     `evaluate_crate(state, repo, crate) -> Vec<(version, Verdict)>` that loads
     facts once per crate; index serving uses it. Single-version evaluation
     for downloads calls the same code.
-14. **Index rewriting is serve-time only.** Stored `index_line` is unchanged.
-    The index ETag is the SHA-256 of the response body, so it changes whenever
-    a policy, rule, waiver or advisory change alters a yank flag; no policy
-    epoch is needed. Clients see the new yank state at their next
-    `cargo update`.
+14. **Index rewriting is serve-time only, and the ETag needs no change.** Stored
+    `index_line` is unchanged. The index ETag is the SHA-256 of the response
+    body (`cargo_api/index.rs`), so a changed yank state changes the ETag. This
+    replaces the policy-epoch idea. Test `index_etag_changes_when_a_waiver_is_added`
+    covers it. The advisory sync's own ETag (the tarball's, in
+    `advisory_sync_state.commit`) is separate and is only used for `If-None-Match`.
+    Clients see the new yank state at their next `cargo update`.
 15. **`version_deps` backfill** is an idempotent startup task that runs
     after migrations, not part of the SQL migration.
 16. **Audit volume.** `audit_log` gets one row when a version's verdict

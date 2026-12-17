@@ -129,6 +129,90 @@ cargo search --registry curator my-crate
 Dependencies stay plain, for example `my-crate = "1"`. They resolve through the
 replacement to curator, so private and crates.io crates both work.
 
+## Curation policies
+
+A remote repo (a pull-through cache such as `crates-io`) can refuse to serve
+crate versions that break a policy. Local repos are never checked. A virtual
+repo is checked through the remote repo that owns the crate name.
+
+Five rules run by default. Each rule can be turned on or off, and set to
+`enforce` (blocks) or `dry_run` (reports only).
+
+| Rule             | Default settings                  | Blocks a version when                                                                                                  |
+|------------------|-----------------------------------|------------------------------------------------------------------------------------------------------------------------|
+| `vulnerable`     | on, enforce                       | a RustSec vulnerability advisory affects it. Unsound advisories count only when `include_unsound` is true (default false). |
+| `unmaintained`   | on, enforce                       | a RustSec unmaintained advisory affects it.                                                                            |
+| `stale`          | on, enforce, `max_age_months = 18` | it is the latest stable, non-yanked release and was published more than 18 months ago. A version with no known publish date is not blocked. |
+| `single_version` | on, enforce                       | the crate has exactly one cached version.                                                                              |
+| `immature`       | on, enforce, `min_age_days = 2`   | it was published less than 2 days ago. With no known publish date, the time curator first saw the version is used.     |
+
+Withdrawn advisories never block. A version that fixes a vulnerability which
+also affects another cached version is not blocked by `immature` (CVE
+relaxation, `relax_cve`, on by default). Set `relax_min_cvss` to a CVSS score to
+relax only for advisories at or above that score. It is unset by default.
+
+**Dry run.** A rule in `dry_run` mode lists the versions it would block, in
+`curation evaluate` and the web UI. It changes nothing that cargo sees: the
+index and downloads are the same as if the rule were off.
+
+**Waivers.** A waiver exempts a crate from one rule, or from every rule when no
+rule is given. It belongs to one remote repo (or a virtual repo that the crate
+resolves through). The crate name matches whatever its spelling, so `serde-yaml`
+and `serde_yaml` are the same crate. A waiver can cover all versions or only
+those matching a semver requirement, such as `<1.0.0`. It needs a reason, and it
+can have an expiry time. Expired and revoked waivers stop applying at once.
+
+**Advisory sync.** Curator downloads the RustSec advisory database every
+`advisory_sync_interval_secs` seconds (default 21600). Set it to `0` to turn the
+background sync off; a manual sync still works. A failed sync keeps the last good
+advisories, and enforcement continues on them. The config keys are:
+
+```toml
+# advisory_db_url = "https://codeload.github.com/rustsec/advisory-db/tar.gz/refs/heads/main"
+# advisory_sync_interval_secs = 21600   # or CURATOR_ADVISORY_SYNC_INTERVAL_SECS
+# crates_io_api_url = "https://crates.io"  # used for publish dates
+# publish_date_timeout_secs = 3            # per crate lookup
+```
+
+`crates_io_api_url` is used for publish dates, which the sparse index does not
+carry. The lookup runs for crates.io upstreams, or whenever this key is set. If
+a lookup fails or times out, the date stays unknown and the rules above say what
+they do without it.
+
+**What a blocked build looks like.** The server answers `403 Forbidden`, with
+the reasons in the body and the rule names in the `X-Curator-Policy` header:
+
+```
+X-Curator-Policy: unmaintained
+{"errors":[{"detail":"curator: serde_yaml 0.9.34 blocked: unmaintained (RUSTSEC-2024-0320)"}]}
+```
+
+Cargo prints the response body when a download fails, so the reason appears in
+the build output. The index still lists the blocked version, marked as yanked, so
+cargo can resolve other versions.
+
+**CLI.** The `curator curation` commands manage all of this:
+
+```sh
+curator curation rules                              # show the rules and their settings
+curator curation rule set immature --param min_age_days=5
+curator curation rule set stale --mode dry-run
+curator curation waiver add --repo crates-io --crate serde_yaml \
+  --version-req '<1.0.0' --rule unmaintained --reason 'pinned by an old lockfile' \
+  --expires-at 2027-06-30T00:00:00Z
+curator curation waiver list
+curator curation waiver remove 7
+curator curation evaluate crates-io serde_yaml 0.9.34
+curator curation blocked --repo crates-io
+curator curation advisories status
+curator curation advisories sync
+curator crate dependents crates-io serde_yaml 0.9.34 --depth 2
+curator crate dependencies crates-io serde_yaml 0.9.34
+```
+
+`crate dependents` lists the cached crates that depend on a version.
+`crate dependencies` lists what that version depends on.
+
 ## CLI and MCP
 
 Install the `curator` command-line client and the `curator-mcp` MCP server from
