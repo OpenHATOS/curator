@@ -69,14 +69,9 @@ async function submit() {
       </div>
 
       <div class="mt-4 flex flex-col gap-4 border-t border-[#c5ccd4] pt-4">
-        <div
-          v-if="expired"
-          role="status"
-          class="flex items-start gap-2.5 rounded-[2px] border border-[#d9a441]/50 bg-[#fef3c7] px-3 py-2.5 text-sm text-[#78350f]"
-        >
-          <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-[#92400e]" aria-hidden="true" />
+        <StatusNotice v-if="expired">
           <span>Your session ended. Sign in again.</span>
-        </div>
+        </StatusNotice>
 
         <p v-if="methods === null && !methodsFailed" class="text-sm text-[#4d5764]">Loading…</p>
         <p v-if="noMethods" class="text-sm font-medium text-[#b91c1c]">

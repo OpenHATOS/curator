@@ -147,18 +147,9 @@ async function explain() {
         </ol>
       </div>
 
-      <div
-        v-if="result.multiple_members_have_name"
-        role="status"
-        class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/35 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
-      >
-        <UIcon
-          name="i-lucide-triangle-alert"
-          class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
-          aria-hidden="true"
-        />
+      <StatusNotice v-if="result.multiple_members_have_name">
         <span>More than one member has this crate name. The member higher in the order is served.</span>
-      </div>
+      </StatusNotice>
     </template>
   </section>
 </template>

@@ -171,16 +171,7 @@ function isLocalRepo(repoName: string): boolean {
       </section>
 
       <!-- Upstream notice panel when degraded -->
-      <div
-        v-if="failingUpstreams.length > 0"
-        role="status"
-        class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/35 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
-      >
-        <UIcon
-          name="i-lucide-triangle-alert"
-          class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
-          aria-hidden="true"
-        />
+      <StatusNotice v-if="failingUpstreams.length > 0">
         <div class="flex flex-col gap-1">
           <p v-for="upstream in failingUpstreams" :key="upstream.repo">
             <span class="font-semibold text-[#f1f4f7]">{{ upstream.repo }}</span>
@@ -191,7 +182,7 @@ function isLocalRepo(repoName: string): boolean {
             </span>
           </p>
         </div>
-      </div>
+      </StatusNotice>
 
       <!-- Crates grid -->
       <section aria-labelledby="crates-heading" class="flex flex-col gap-3">

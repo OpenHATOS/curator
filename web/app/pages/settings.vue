@@ -113,18 +113,9 @@ async function save() {
           label="Require a token to read"
           description="Crate downloads and index requests need a read token."
         />
-        <div
-          v-if="!requireAuth"
-          role="status"
-          class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/35 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
-        >
-          <UIcon
-            name="i-lucide-triangle-alert"
-            class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
-            aria-hidden="true"
-          />
+        <StatusNotice v-if="!requireAuth">
           <span>{{ READ_WARNING }}</span>
-        </div>
+        </StatusNotice>
       </div>
 
       <div>
