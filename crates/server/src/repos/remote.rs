@@ -18,6 +18,7 @@ use super::{
 use crate::{
     audit,
     blob::{self, BlobError},
+    curation::dates,
     state::AppState,
 };
 
@@ -294,6 +295,10 @@ async fn store_index(
     )
     .await?;
     tx.commit().await?;
+    // After the commit, so the lookup never runs while the transaction is open.
+    // Boxed: the lookup's future is large and would enlarge every index and
+    // download future that stores an index.
+    Box::pin(dates::ensure_dates(state, repo, name_lower)).await?;
     serve_rows(&state.pool, repo, name_lower, false).await
 }
 

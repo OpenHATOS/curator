@@ -1,15 +1,18 @@
 //! Curation schema and rule settings, against a fresh migrated database.
 
-use std::io::Write;
+use std::{io::Write, time::Duration};
 
 use chrono::{DateTime, Utc};
+use curator_core::name::index_path;
 use curator_server::{
     curation::{
-        ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams, settings,
+        ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams, dates, settings,
         sync::{self, SyncOutcome},
     },
+    repos::model::{RepoRow, get_repo},
     testing,
 };
+use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use wiremock::{
@@ -347,4 +350,204 @@ async fn first_failed_sync_records_error_without_prior_state(pool: PgPool) {
     assert!(stored.error.is_some(), "the failure is recorded");
     assert_eq!(stored.synced_at, None, "no sync has ever succeeded");
     assert_eq!(stored.advisory_count, 0);
+}
+
+// Publish dates
+
+/// The `crates-io` repo that `testing::spawn` bootstraps.
+async fn crates_io(pool: &PgPool) -> RepoRow {
+    get_repo(pool, "crates-io")
+        .await
+        .expect("repo query")
+        .expect("crates-io exists")
+}
+
+/// The mock crates.io API, as a base URL for `Config::crates_io_api_url`.
+fn api_base(api: &MockServer) -> url::Url {
+    url::Url::parse(&api.uri()).expect("mock API URL")
+}
+
+/// Serves the upstream index of `name` with one unyanked line per version.
+async fn mount_upstream_index(upstream: &MockServer, name: &str, versions: &[&str]) {
+    let lines: Vec<String> = versions
+        .iter()
+        .map(|vers| {
+            json!({
+                "name": name,
+                "vers": vers,
+                "deps": [],
+                "cksum": "0".repeat(64),
+                "features": {},
+                "yanked": false,
+            })
+            .to_string()
+        })
+        .collect();
+    let body = format!("{}\n", lines.join("\n"));
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path(name))))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(upstream)
+        .await;
+}
+
+/// Serves the crates.io API entry of `name` with a `created_at` for 1.0.0 and
+/// 1.0.1, after `delay`, expecting `expected` requests.
+async fn mount_crates_io_api(api: &MockServer, name: &str, delay: Duration, expected: u64) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/crates/{name}")))
+        .and(header("user-agent", "curator"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(delay)
+                .set_body_json(json!({
+                    "versions": [
+                        {"num": "1.0.0", "created_at": "2024-01-01T00:00:00.000000+00:00"},
+                        {"num": "1.0.1", "created_at": "2024-02-01T00:00:00.000000+00:00"},
+                    ]
+                })),
+        )
+        .expect(expected)
+        .mount(api)
+        .await;
+}
+
+/// Caches `name` in the `crates-io` repo with `versions`, none of them dated.
+async fn cache_undated_crate(pool: &PgPool, name: &str, versions: &[&str]) {
+    let (repo_id,): (i64,) = sqlx::query_as("SELECT id FROM repositories WHERE name = 'crates-io'")
+        .fetch_one(pool)
+        .await
+        .expect("crates-io repo");
+    let (crate_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO crates (repo_id, name, name_lower, normalized_name) \
+         VALUES ($1, $2, $2, $2) RETURNING id",
+    )
+    .bind(repo_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("insert crate");
+    for version in versions {
+        sqlx::query(
+            "INSERT INTO crate_versions (crate_id, version, version_key, index_line, cksum) \
+             VALUES ($1, $2, $2, '{}'::jsonb, 'deadbeef')",
+        )
+        .bind(crate_id)
+        .bind(version)
+        .execute(pool)
+        .await
+        .expect("insert version");
+    }
+}
+
+/// The publish date and its source for each cached version of `name`.
+async fn published(
+    pool: &PgPool,
+    name: &str,
+) -> Vec<(String, Option<DateTime<Utc>>, Option<String>)> {
+    sqlx::query_as(
+        "SELECT cv.version, cv.published_at, cv.published_source \
+         FROM crate_versions cv JOIN crates c ON c.id = cv.crate_id \
+         WHERE c.name_lower = $1 ORDER BY cv.version",
+    )
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .expect("read publish dates")
+}
+
+#[sqlx::test]
+async fn fetches_dates_for_new_versions(pool: PgPool) {
+    let api = MockServer::start().await;
+    mount_crates_io_api(&api, "serde", Duration::ZERO, 1).await;
+    let app = testing::spawn_with(pool, |config| {
+        config.crates_io_api_url = Some(api_base(&api));
+    })
+    .await;
+    mount_upstream_index(&app.upstream, "serde", &["1.0.0", "1.0.1"]).await;
+
+    let (status, _) = testing::get_index(&app, "crates-io", "serde", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let jan: DateTime<Utc> = "2024-01-01T00:00:00Z".parse().expect("date");
+    let feb: DateTime<Utc> = "2024-02-01T00:00:00Z".parse().expect("date");
+    assert_eq!(
+        published(&app.pool, "serde").await,
+        vec![
+            ("1.0.0".to_owned(), Some(jan), Some("crates_io".to_owned())),
+            ("1.0.1".to_owned(), Some(feb), Some("crates_io".to_owned())),
+        ]
+    );
+    api.verify().await;
+}
+
+#[sqlx::test]
+async fn api_failure_leaves_dates_null_and_returns_ok(pool: PgPool) {
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/serde"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&api)
+        .await;
+    let app = testing::spawn_with(pool, |config| {
+        config.crates_io_api_url = Some(api_base(&api));
+    })
+    .await;
+    cache_undated_crate(&app.pool, "serde", &["1.0.0", "1.0.1"]).await;
+
+    dates::ensure_dates(&app.state, &crates_io(&app.pool).await, "serde")
+        .await
+        .expect("a failed lookup is logged, not returned");
+
+    assert_eq!(
+        published(&app.pool, "serde").await,
+        vec![
+            ("1.0.0".to_owned(), None, None),
+            ("1.0.1".to_owned(), None, None),
+        ]
+    );
+}
+
+#[sqlx::test]
+async fn api_is_called_once_for_concurrent_requests(pool: PgPool) {
+    let api = MockServer::start().await;
+    // The delay keeps the first lookup in flight while the second one arrives.
+    mount_crates_io_api(&api, "serde", Duration::from_millis(200), 1).await;
+    let app = testing::spawn_with(pool, |config| {
+        config.crates_io_api_url = Some(api_base(&api));
+    })
+    .await;
+    cache_undated_crate(&app.pool, "serde", &["1.0.0", "1.0.1"]).await;
+    let repo = crates_io(&app.pool).await;
+
+    let (first, second) = tokio::join!(
+        dates::ensure_dates(&app.state, &repo, "serde"),
+        dates::ensure_dates(&app.state, &repo, "serde"),
+    );
+    first.expect("first lookup");
+    second.expect("second lookup");
+
+    api.verify().await;
+    let rows = published(&app.pool, "serde").await;
+    assert!(
+        rows.iter()
+            .all(|(_, at, source)| at.is_some() && source.as_deref() == Some("crates_io")),
+        "{rows:?}"
+    );
+}
+
+#[sqlx::test]
+async fn skips_lookup_for_non_crates_io_upstream(pool: PgPool) {
+    // No `crates_io_api_url`, and the repo's upstream is a mock, not index.crates.io.
+    let app = testing::spawn(pool).await;
+    cache_undated_crate(&app.pool, "serde", &["1.0.0"]).await;
+
+    dates::ensure_dates(&app.state, &crates_io(&app.pool).await, "serde")
+        .await
+        .expect("skipped lookup");
+
+    assert_eq!(
+        published(&app.pool, "serde").await,
+        vec![("1.0.0".to_owned(), None, None)]
+    );
 }

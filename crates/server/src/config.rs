@@ -21,6 +21,7 @@ const DEFAULT_GITHUB_API_URL: &str = "https://api.github.com";
 const DEFAULT_ADVISORY_DB_URL: &str =
     "https://codeload.github.com/rustsec/advisory-db/tar.gz/refs/heads/main";
 const DEFAULT_ADVISORY_SYNC_INTERVAL_SECS: u64 = 21600;
+const DEFAULT_PUBLISH_DATE_TIMEOUT_SECS: u64 = 3;
 /// The number of keys that must all be set for GitHub sign-in.
 const GITHUB_LOGIN_KEYS: usize = 3;
 
@@ -46,6 +47,13 @@ pub struct Config {
     /// Seconds between advisory syncs. `0` disables the sync loop.
     #[serde(default = "default_advisory_sync_interval_secs")]
     pub advisory_sync_interval_secs: u64,
+    /// crates.io API used for publish dates. `None` uses the built-in
+    /// `https://crates.io`, and only for upstreams that are crates.io.
+    #[serde(default)]
+    pub crates_io_api_url: Option<Url>,
+    /// How long one publish-date lookup may take before it is abandoned.
+    #[serde(default = "default_publish_date_timeout_secs")]
+    pub publish_date_timeout_secs: u64,
     #[serde(default)]
     pub admin_password: Option<String>,
     #[serde(default)]
@@ -181,6 +189,8 @@ impl fmt::Debug for Config {
                 "advisory_sync_interval_secs",
                 &self.advisory_sync_interval_secs,
             )
+            .field("crates_io_api_url", &self.crates_io_api_url)
+            .field("publish_date_timeout_secs", &self.publish_date_timeout_secs)
             .field(
                 "admin_password",
                 &self.admin_password.as_ref().map(|_| "<redacted>"),
@@ -229,6 +239,10 @@ fn default_advisory_db_url() -> Url {
 
 fn default_advisory_sync_interval_secs() -> u64 {
     DEFAULT_ADVISORY_SYNC_INTERVAL_SECS
+}
+
+fn default_publish_date_timeout_secs() -> u64 {
+    DEFAULT_PUBLISH_DATE_TIMEOUT_SECS
 }
 
 fn default_role_check_interval_secs() -> u64 {
@@ -329,6 +343,8 @@ mod tests {
             upstream_timeout_secs: DEFAULT_UPSTREAM_TIMEOUT_SECS,
             advisory_db_url: default_advisory_db_url(),
             advisory_sync_interval_secs: DEFAULT_ADVISORY_SYNC_INTERVAL_SECS,
+            crates_io_api_url: None,
+            publish_date_timeout_secs: DEFAULT_PUBLISH_DATE_TIMEOUT_SECS,
             admin_password: admin_password.map(str::to_owned),
             github: None,
         }

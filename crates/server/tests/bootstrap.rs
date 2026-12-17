@@ -15,6 +15,8 @@ fn config(admin_password: Option<&str>) -> Config {
         upstream_timeout_secs: 30,
         advisory_db_url: url::Url::parse("https://advisory-db.invalid/tar.gz").expect("valid URL"),
         advisory_sync_interval_secs: 0,
+        crates_io_api_url: None,
+        publish_date_timeout_secs: 3,
         admin_password: admin_password.map(Into::into),
         github: None,
     }

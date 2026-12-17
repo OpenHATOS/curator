@@ -149,6 +149,8 @@ fn state_for(pool: &PgPool) -> AppState {
         upstream_timeout_secs: 5,
         advisory_db_url: url::Url::parse("https://advisory-db.invalid/tar.gz").expect("valid URL"),
         advisory_sync_interval_secs: 0,
+        crates_io_api_url: None,
+        publish_date_timeout_secs: 3,
         admin_password: None,
         github: None,
     };

@@ -3,6 +3,7 @@
 //! `docs/superpowers/specs/2026-12-16-curation-policies-design.md`.
 
 pub mod advisory;
+pub mod dates;
 pub mod settings;
 pub mod sync;
 

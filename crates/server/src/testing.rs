@@ -139,6 +139,8 @@ async fn spawn_inner(pool: PgPool, customize: impl FnOnce(&mut Config, &str)) ->
         advisory_db_url,
         // The sync loop stays off in tests; tests call `sync_once` themselves.
         advisory_sync_interval_secs: 0,
+        crates_io_api_url: None,
+        publish_date_timeout_secs: 3,
         admin_password: Some("test-pass".into()),
         github: None,
     };
