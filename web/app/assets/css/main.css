@@ -67,6 +67,7 @@
   --gallery-elevated: #1f2c3c;
   --gallery-border: #253244;
   --gallery-border-strong: #2c3b4f;
+  --gallery-nav-heading: #8b99a8;
 
   --label-bg: #e8ecf0;
   --label-bg-hover: #f1f4f7;
@@ -77,6 +78,9 @@
   --label-patina: #196157;
   --label-amber: #855216;
   --label-red: #b91c1c;
+  --label-control-hover: #d5dce4;
+  --label-input-border: #b6c0cc;
+  --label-input-placeholder: #5a6573;
   --label-radius: 2px;
 
   --ui-bg: #17212e;

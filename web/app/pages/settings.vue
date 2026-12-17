@@ -76,15 +76,15 @@ async function save() {
   <div class="flex max-w-2xl flex-col gap-6">
     <div>
       <h1>Settings</h1>
-      <p class="mt-1 text-sm text-[#8c9aa9]">
+      <p class="mt-1 text-sm text-[var(--ui-text-muted)]">
         Runtime server address and read authentication policy.
       </p>
     </div>
 
-    <p v-if="loading" class="text-sm text-[#8c9aa9]">Loading…</p>
-    <p v-else-if="failed" class="text-sm text-[#f06b6b]">The settings could not be loaded.</p>
+    <p v-if="loading" class="text-sm text-[var(--ui-text-muted)]">Loading…</p>
+    <p v-else-if="failed" class="text-sm text-[var(--ui-error)]">The settings could not be loaded.</p>
 
-    <form v-else class="flex flex-col gap-6 rounded-md border border-[#253244] bg-[#121b27] p-5" novalidate @submit.prevent="save">
+    <form v-else class="flex flex-col gap-6 rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] p-5" novalidate @submit.prevent="save">
       <UFormField
         label="Public URL"
         name="public_url"
@@ -101,30 +101,21 @@ async function save() {
           autocomplete="off"
           spellcheck="false"
         />
-        <p class="mt-2 text-xs text-[#8c9aa9]">
+        <p class="mt-2 text-xs text-[var(--ui-text-muted)]">
           If you use GitHub sign-in, update the GitHub App's callback URL when you change this.
         </p>
       </UFormField>
 
-      <div class="flex flex-col gap-3 border-t border-[#253244] pt-5">
+      <div class="flex flex-col gap-3 border-t border-[var(--gallery-border)] pt-5">
         <USwitch
           v-model="requireAuth"
           name="require_auth_for_read"
           label="Require a token to read"
           description="Crate downloads and index requests need a read token."
         />
-        <div
-          v-if="!requireAuth"
-          role="status"
-          class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/35 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
-        >
-          <UIcon
-            name="i-lucide-triangle-alert"
-            class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
-            aria-hidden="true"
-          />
+        <StatusNotice v-if="!requireAuth">
           <span>{{ READ_WARNING }}</span>
-        </div>
+        </StatusNotice>
       </div>
 
       <div>

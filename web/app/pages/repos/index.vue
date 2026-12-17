@@ -69,18 +69,18 @@ function stateLineFor(repo: Repo): string {
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div>
         <h1>Repositories</h1>
-        <p class="mt-1 text-sm text-[#8c9aa9]">
+        <p class="mt-1 text-sm text-[var(--ui-text-muted)]">
           Local collections, pull-through caches, and virtual registries that resolve crate names.
         </p>
       </div>
       <UButton v-if="isOwner" to="/repos/new" label="New repository" icon="i-lucide-plus" />
     </div>
 
-    <p v-if="loading && repos.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>
-    <p v-else-if="failed && repos.length === 0" class="text-sm text-[#f06b6b]">
+    <p v-if="loading && repos.length === 0" class="text-sm text-[var(--ui-text-muted)]">Loading…</p>
+    <p v-else-if="failed && repos.length === 0" class="text-sm text-[var(--ui-error)]">
       The repositories could not be loaded.
     </p>
-    <p v-else-if="!loading && repos.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+    <p v-else-if="!loading && repos.length === 0" class="rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] px-4 py-4 text-sm text-[var(--ui-text-muted)]">
       No repositories yet.
     </p>
 

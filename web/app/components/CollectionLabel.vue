@@ -25,20 +25,20 @@ const props = withDefaults(
 
 const stateDotClass = computed(() => {
   if (props.state === 'degraded') {
-    return 'bg-[#d9a441] shadow-[0_0_0_4px_rgba(217,164,65,0.25)]'
+    return 'bg-[var(--ui-warning)] shadow-[0_0_0_4px_rgba(217,164,65,0.25)]'
   }
   if (props.state === 'refusing') {
-    return 'bg-[#dc2626] shadow-[0_0_0_4px_rgba(220,38,38,0.22)]'
+    return 'bg-[var(--label-red)] shadow-[0_0_0_4px_rgba(185,28,28,0.22)]'
   }
-  return 'bg-[#4f9a8f]'
+  return 'bg-[var(--ui-success)]'
 })
 
 const labelOutlineClass = computed(() => {
   if (props.state === 'degraded') {
-    return 'outline-2 outline-[#d9a441] outline-offset-[3px]'
+    return 'outline-2 outline-[var(--ui-warning)] outline-offset-[3px]'
   }
   if (props.state === 'refusing') {
-    return 'outline-2 outline-[#dc2626] outline-offset-[3px]'
+    return 'outline-2 outline-[var(--ui-error)] outline-offset-[3px]'
   }
   return ''
 })
@@ -54,10 +54,10 @@ const defaultStateWord = computed(() => {
   <component
     :is="to ? NuxtLinkComponent : 'div'"
     :to="to"
-    class="group relative block rounded-[2px] bg-[#e8ecf0] text-[#0f141b] transition-colors duration-150"
+    class="group relative block rounded-[2px] bg-[var(--label-bg)] text-[var(--label-ink)] transition-colors duration-150"
     :class="[
       compact ? 'px-3.5 py-2.5' : 'px-4.5 py-4',
-      to ? 'hover:bg-[#f1f4f7] focus-visible:outline-2 focus-visible:outline-[#d9a441] focus-visible:outline-offset-2' : '',
+      to ? 'hover:bg-[var(--label-bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--ui-warning)] focus-visible:outline-offset-2' : '',
       labelOutlineClass,
     ]"
   >
@@ -72,13 +72,13 @@ const defaultStateWord = computed(() => {
 
     <div class="pr-6">
       <div
-        class="font-bold tracking-[-0.01em] text-[#0f141b] break-words"
+        class="font-bold tracking-[-0.01em] text-[var(--label-ink)] break-words"
         :class="compact ? 'text-sm leading-snug' : 'text-[1.1875rem] leading-tight'"
       >
         {{ title }}
       </div>
       <div
-        class="text-[#39424e] tabular-nums"
+        class="text-[var(--label-muted)] tabular-nums"
         :class="compact ? 'mt-0.5 text-xs' : 'mt-1 text-[0.8125rem]'"
       >
         {{ kindLine }}
@@ -88,10 +88,10 @@ const defaultStateWord = computed(() => {
         class="mt-1 text-xs tabular-nums"
         :class="
           state === 'refusing'
-            ? 'font-medium text-[#b91c1c]'
+            ? 'font-medium text-[var(--label-red)]'
             : state === 'degraded'
-              ? 'font-medium text-[#855216]'
-              : 'text-[#4d5764]'
+              ? 'font-medium text-[var(--label-amber)]'
+              : 'text-[var(--label-subtle)]'
         "
       >
         {{ stateLabel }}
@@ -99,10 +99,10 @@ const defaultStateWord = computed(() => {
     </div>
 
     <div
-      class="border-t border-[#c5ccd4] tabular-nums"
+      class="border-t border-[var(--label-rule)] tabular-nums"
       :class="[
         compact ? 'mt-2 pt-1.5 text-[11px]' : 'mt-3 pt-2 text-xs',
-        permanent ? 'font-semibold text-[#196157]' : 'text-[#4d5764]',
+        permanent ? 'font-semibold text-[var(--label-patina)]' : 'text-[var(--label-subtle)]',
       ]"
     >
       {{ creditLine }}

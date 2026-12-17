@@ -104,4 +104,33 @@ describe('ResolveExplainer', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('tokio: Served from private'))
     expect(wrapper.text()).toContain('not checked')
   })
+
+  it('precedence_tie_notice_uses_neutral_tone', async () => {
+    const result: ResolveResult = {
+      virtual_repo: 'rust',
+      crate_name: 'serde',
+      owner: 'private',
+      fail_closed: false,
+      multiple_members_have_name: true,
+      members: [
+        { member: 'private', kind: 'local', state: 'owns' },
+        { member: 'crates-io', kind: 'remote', state: 'unchecked' },
+      ],
+    }
+    registerEndpoint('/api/v1/admin/resolve/rust/serde', () => result)
+
+    const wrapper = await mountSuspended(ResolveExplainer, { props: { virtualRepo: 'rust' } })
+    await wrapper.get('input[name="crate"]').setValue('serde')
+    await wrapper.get('form').trigger('submit')
+
+    const noticeText = 'More than one member has this crate name. The member higher in the order is served.'
+    await vi.waitFor(() => expect(wrapper.text()).toContain(noticeText))
+
+    const notice = wrapper.findAll('[role="status"]').find((el) => el.text().includes(noticeText))
+    expect(notice).toBeDefined()
+    expect(notice!.classes()).toContain('border-[var(--ui-border-accented)]')
+    expect(notice!.classes()).not.toContain('border-[var(--ui-warning)]/35')
+    expect(notice!.html()).toContain('text-[var(--ui-text-toned)]')
+    expect(notice!.html()).not.toContain('text-[var(--ui-warning)]')
+  })
 })

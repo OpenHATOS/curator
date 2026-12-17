@@ -111,7 +111,7 @@ function submit() {
     </UFormField>
 
     <label class="flex flex-col gap-1.5">
-      <span class="text-sm font-medium text-[#e8ecf0]">Kind</span>
+      <span class="text-sm font-medium text-[var(--color-gallery-100)]">Kind</span>
       <SelectWrap>
         <select
           v-model="kind"
@@ -124,7 +124,7 @@ function submit() {
           </option>
         </select>
       </SelectWrap>
-      <span class="text-xs text-[#8c9aa9]">{{ hint }}</span>
+      <span class="text-xs text-[var(--ui-text-muted)]">{{ hint }}</span>
     </label>
 
     <template v-if="kind === 'remote'">

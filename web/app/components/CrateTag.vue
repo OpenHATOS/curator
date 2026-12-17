@@ -26,13 +26,13 @@ const versionLine = computed(() => {
 <template>
   <NuxtLink
     :to="href"
-    class="block rounded-[2px] bg-[#e8ecf0] px-3 py-2.5 text-[#0f141b] transition-colors duration-150 hover:bg-[#f1f4f7] focus-visible:outline-2 focus-visible:outline-[#d9a441] focus-visible:outline-offset-2"
+    class="block rounded-[2px] bg-[var(--label-bg)] px-3 py-2.5 text-[var(--label-ink)] transition-colors duration-150 hover:bg-[var(--label-bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--ui-warning)] focus-visible:outline-offset-2"
   >
-    <div class="truncate text-sm font-bold text-[#0f141b]">{{ crate.name }}</div>
-    <div class="mt-0.5 truncate text-xs text-[#39424e] tabular-nums">{{ versionLine }}</div>
+    <div class="truncate text-sm font-bold text-[var(--label-ink)]">{{ crate.name }}</div>
+    <div class="mt-0.5 truncate text-xs text-[var(--label-muted)] tabular-nums">{{ versionLine }}</div>
     <div
-      class="mt-2 truncate border-t border-[#c5ccd4] pt-1.5 text-[11px] tabular-nums"
-      :class="permanent ? 'font-semibold text-[#196157]' : 'text-[#4d5764]'"
+      class="mt-2 truncate border-t border-[var(--label-rule)] pt-1.5 text-[11px] tabular-nums"
+      :class="permanent ? 'font-semibold text-[var(--label-patina)]' : 'text-[var(--label-subtle)]'"
     >
       {{ creditLine }}
     </div>

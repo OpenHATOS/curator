@@ -21,8 +21,23 @@ describe('CollectionLabel', () => {
     expect(text.indexOf('Remote cache')).toBeLessThan(
       text.indexOf('On loan from index.crates.io'),
     )
-    expect(wrapper.html()).toContain('outline-[#d9a441]')
+    expect(wrapper.html()).toContain('outline-[var(--ui-warning)]')
     expect(wrapper.get('a').attributes('href')).toBe('/repos/crates-io')
+  })
+
+  it('uses label-red on the label and ui-error on the wall outline when refusing', async () => {
+    const wrapper = await mountSuspended(CollectionLabel, {
+      props: {
+        title: 'private',
+        kindLine: 'Local collection',
+        creditLine: 'Permanent collection · private',
+        state: 'refusing',
+        stateLabel: 'Refusing requests',
+      },
+    })
+
+    expect(wrapper.html()).toContain('bg-[var(--label-red)]')
+    expect(wrapper.html()).toContain('outline-[var(--ui-error)]')
   })
 })
 
