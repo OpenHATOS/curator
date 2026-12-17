@@ -323,9 +323,14 @@ async fn store_index(
         && let Some(crate_id) = upsert_crate(&mut tx, repo.id, &first.name, name_lower).await?
     {
         for row in valid {
-            let version_id =
-                upsert_version(&mut tx, crate_id, row, settings.mirror_upstream_yanks).await?;
-            graph::write_edges(&mut tx, version_id, &row.raw).await?;
+            // Edges are written for new version rows only. A cached version keeps
+            // the index line and edges it was stored with. The startup backfill
+            // fills versions that have no edges.
+            if let Some(version_id) =
+                upsert_version(&mut tx, crate_id, row, settings.mirror_upstream_yanks).await?
+            {
+                graph::write_edges(&mut tx, version_id, &row.raw).await?;
+            }
         }
     }
     record_checked(
@@ -389,20 +394,23 @@ async fn upsert_crate(
 
 /// Inserts a version, or on a repeat updates only `upstream_yanked`, and only
 /// when mirroring is on. Versions gone upstream are never deleted. Returns the
-/// version's id, so its dependency edges can be written in the same transaction.
+/// id of a version this call inserted, so its dependency edges can be written in
+/// the same transaction. `None` when the version was already cached.
 async fn upsert_version(
     tx: &mut Transaction<'_, Postgres>,
     crate_id: i64,
     row: &Stored,
     mirror_yanks: bool,
-) -> Result<i64> {
-    let version_id = sqlx::query_scalar(
+) -> Result<Option<i64>> {
+    // `xmax = 0` holds only for a row this statement inserted. The update branch
+    // of the upsert sets it.
+    let (version_id, inserted): (i64, bool) = sqlx::query_as(
         "INSERT INTO crate_versions \
          (crate_id, version, version_key, index_line, cksum, upstream_yanked) \
          VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (crate_id, version_key) DO UPDATE SET upstream_yanked = \
          CASE WHEN $7 THEN EXCLUDED.upstream_yanked ELSE crate_versions.upstream_yanked END \
-         RETURNING id",
+         RETURNING id, (xmax = 0) AS inserted",
     )
     .bind(crate_id)
     .bind(&row.version)
@@ -413,7 +421,7 @@ async fn upsert_version(
     .bind(mirror_yanks)
     .fetch_one(&mut **tx)
     .await?;
-    Ok(version_id)
+    Ok(inserted.then_some(version_id))
 }
 
 /// Serves the cached rows of a crate. `NotFound` when the crate has no row.

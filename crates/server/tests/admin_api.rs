@@ -1607,3 +1607,74 @@ async fn impact_route_lists_affected_versions_or_404s(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test]
+async fn graph_routes_match_hyphen_and_underscore_crate_names(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    // Cached under the underscore spelling, and depended on with a hyphen.
+    cache_crate(&pool, "crates-io", "pretty_env", &["1.0.0", "1.0.1"]).await;
+    cache_crate(&pool, "crates-io", "my-app", &["1.0.0"]).await;
+    link(
+        &pool,
+        "crates-io",
+        "my-app",
+        "1.0.0",
+        json!([dep("pretty-env", "^1.0")]),
+    )
+    .await;
+    // Pinned to 1.0.0, so it is the dependent of the affected version.
+    cache_crate(&pool, "crates-io", "legacy", &["1.0.0"]).await;
+    link(
+        &pool,
+        "crates-io",
+        "legacy",
+        "1.0.0",
+        json!([dep("pretty_env", "=1.0.0")]),
+    )
+    .await;
+    insert_advisory(
+        &pool,
+        "RUSTSEC-2099-0031",
+        "pretty-env",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+
+    // Each spelling of the crate name reaches the same cached crate.
+    for name in ["pretty_env", "pretty-env"] {
+        let (status, body) = get(
+            &app,
+            &format!("/api/v1/admin/repos/crates-io/crates/{name}/versions/1.0.1/dependents"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert_eq!(body[0]["crate_name"], "my-app", "{name}: {body}");
+        assert_eq!(body[0]["depends_on_crate"], "pretty_env", "{name}: {body}");
+        assert_eq!(body[0]["depends_on_version"], "1.0.1", "{name}: {body}");
+    }
+
+    let (status, body) = get(
+        &app,
+        "/api/v1/admin/repos/crates-io/crates/my_app/versions/1.0.0/dependencies",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["crate_name"], "pretty-env", "{body}");
+    assert_eq!(body[0]["resolved_version"], "1.0.1", "{body}");
+
+    // The advisory is spelled with a hyphen and the crate with an underscore.
+    let (status, body) = get(
+        &app,
+        "/api/v1/admin/curation/advisories/RUSTSEC-2099-0031/impact",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["crate_name"], "pretty_env", "{body}");
+    assert_eq!(body[0]["version"], "1.0.0", "{body}");
+    assert_eq!(body[0]["dependents"][0]["crate_name"], "legacy", "{body}");
+    assert_eq!(
+        body[0]["dependents"][0]["depends_on_version"], "1.0.0",
+        "{body}"
+    );
+}

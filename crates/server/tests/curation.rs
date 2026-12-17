@@ -2175,6 +2175,47 @@ async fn dependents_finds_reverse_edges_across_versions(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn dependents_count_only_edges_that_resolve_to_the_version(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    // 1.0.2 matches ^1.0 but is yanked, so ^1.0 resolves to 1.0.1.
+    for (vers, yanked) in [("1.0.0", false), ("1.0.1", false), ("1.0.2", true)] {
+        cache_with_deps(&pool, repo, "serde", vers, yanked, json!([])).await;
+    }
+    cache_with_deps(
+        &pool,
+        repo,
+        "toml",
+        "0.5.0",
+        false,
+        json!([dep("serde", "^1.0")]),
+    )
+    .await;
+
+    let at_1_0_0 = graph::dependents(&pool, repo, "serde", Some("1.0.0"), 1)
+        .await
+        .expect("dependents of 1.0.0");
+    assert!(
+        at_1_0_0.is_empty(),
+        "^1.0 does not resolve to 1.0.0: {at_1_0_0:?}"
+    );
+
+    let at_1_0_1 = graph::dependents(&pool, repo, "serde", Some("1.0.1"), 1)
+        .await
+        .expect("dependents of 1.0.1");
+    let got: Vec<(String, String)> = at_1_0_1
+        .into_iter()
+        .map(|node| (node.crate_name, node.version))
+        .collect();
+    assert_eq!(got, pairs(&[("toml", "0.5.0")]));
+
+    let forward = graph::dependencies(&pool, repo, "toml", "0.5.0", 1)
+        .await
+        .expect("dependencies of toml");
+    assert_eq!(forward.len(), 1, "{forward:?}");
+    assert_eq!(forward[0].resolved_version.as_deref(), Some("1.0.1"));
+}
+
+#[sqlx::test]
 async fn dependencies_handles_cycles(pool: PgPool) {
     let repo = insert_repo(&pool, "crates-io", "remote").await;
     cache_with_deps(&pool, repo, "a", "1.0.0", false, json!([dep("b", "1")])).await;
@@ -2301,11 +2342,13 @@ async fn impact_lists_affected_versions_and_their_dependents(pool: PgPool) {
             )
         })
         .collect();
+    // toml's ^1.0 resolves to the cached 1.0.1, not to 1.0.0, so it is not a
+    // dependent of the affected 1.0.0.
     assert_eq!(
         by_version,
         vec![
             ("0.9.0".to_owned(), pairs(&[("old", "1.0.0")])),
-            ("1.0.0".to_owned(), pairs(&[("toml", "0.5.0")])),
+            ("1.0.0".to_owned(), Vec::new()),
         ]
     );
     assert!(
@@ -2319,4 +2362,78 @@ async fn impact_lists_affected_versions_and_their_dependents(pool: PgPool) {
         .await
         .expect("impact of an unknown advisory");
     assert_eq!(unknown, Vec::<graph::ImpactNode>::new());
+}
+
+/// Every edge row of the cached versions of `name_lower` in any repo, with
+/// the transaction that wrote it. A row that a later write replaces gets a new
+/// `xmin`, so an unchanged `xmin` means the row was not rewritten.
+async fn edge_writes(pool: &PgPool, name_lower: &str) -> Vec<(String, String, String, String)> {
+    sqlx::query_as(
+        "SELECT cv.version, vd.dep_name_lower, vd.req, vd.xmin::text \
+         FROM version_deps vd \
+         JOIN crate_versions cv ON cv.id = vd.version_id \
+         JOIN crates c ON c.id = cv.crate_id \
+         WHERE c.name_lower = $1 \
+         ORDER BY 1, 2, 3",
+    )
+    .bind(name_lower)
+    .fetch_all(pool)
+    .await
+    .expect("read edge rows")
+}
+
+#[sqlx::test]
+async fn refresh_writes_edges_only_for_new_versions(pool: PgPool) {
+    let app = testing::spawn(pool.clone()).await;
+    let old = json!({
+        "name": "toolbox",
+        "vers": "1.0.0",
+        "deps": [dep("serde", "^1.0")],
+        "cksum": "deadbeef",
+        "features": {},
+        "yanked": false,
+    });
+    mount_index_lines(&app.upstream, "toolbox", std::slice::from_ref(&old)).await;
+    let (status, _) =
+        testing::get_index(&app, "crates-io", "toolbox", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let before = edge_writes(&pool, "toolbox").await;
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    // Age the cached index past its TTL, then refresh it with a new version.
+    sqlx::query("UPDATE remote_index_state SET last_checked_at = now() - interval '1 day'")
+        .execute(&pool)
+        .await
+        .expect("age the cached index");
+    app.upstream.reset().await;
+    let new = json!({
+        "name": "toolbox",
+        "vers": "1.1.0",
+        "deps": [dep("serde", "^1.0"), dep("tokio", "1")],
+        "cksum": "deadbeef",
+        "features": {},
+        "yanked": false,
+    });
+    mount_index_lines(&app.upstream, "toolbox", &[old, new]).await;
+    let (status, _) =
+        testing::get_index(&app, "crates-io", "toolbox", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let after = edge_writes(&pool, "toolbox").await;
+    let old_rows: Vec<_> = after
+        .iter()
+        .filter(|row| row.0 == "1.0.0")
+        .cloned()
+        .collect();
+    assert_eq!(
+        old_rows, before,
+        "the refresh rewrote an unchanged version's edges"
+    );
+
+    let new_rows: Vec<(String, String)> = after
+        .iter()
+        .filter(|row| row.0 == "1.1.0")
+        .map(|row| (row.1.clone(), row.2.clone()))
+        .collect();
+    assert_eq!(new_rows, pairs(&[("serde", "^1.0"), ("tokio", "1")]));
 }

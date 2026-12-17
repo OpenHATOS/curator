@@ -46,7 +46,9 @@ pub struct DependentNode {
     /// The node this version depends on, one level closer to the query.
     pub depends_on_crate: String,
     pub depends_on_version: Option<String>,
-    /// Always true: the version is the highest cached match, not a lockfile pick.
+    /// Always true. An edge counts only when its requirement resolves to the
+    /// node it points at: the highest cached non-yanked version it matches. A
+    /// yanked version therefore has no dependents. This is not a lockfile pick.
     pub approximate: bool,
 }
 
@@ -204,9 +206,10 @@ pub async fn advisory_exists(pool: &PgPool, advisory_id: &str) -> Result<bool> {
 }
 
 /// Versions in `repo_id` that depend on `crate_lower`, walking up to `depth`
-/// levels. With a version, an edge counts when its requirement matches that
-/// version. Without one, every edge to the crate counts. Each dependent
-/// version is listed once, at the shallowest level it appears.
+/// levels. With a version, an edge counts only when its requirement resolves to
+/// that version (see [`DependentNode::approximate`]). Without one, every edge to
+/// the crate counts. Each dependent version is listed once, at the shallowest
+/// level it appears.
 ///
 /// # Errors
 ///
@@ -233,14 +236,11 @@ pub async fn dependents(
             let Some(node) = find_node(pool, repo_id, crate_lower, text).await? else {
                 return Ok(Vec::new());
             };
-            let Ok(parsed) = Version::parse(&node.version) else {
-                return Ok(Vec::new());
-            };
             Target {
                 id: Some(node.id),
                 key,
                 name: node.name,
-                version: Some((parsed, node.version)),
+                version: Some(node.version),
             }
         }
     };
@@ -256,7 +256,8 @@ pub async fn dependents(
         let mut keys: Vec<String> = frontier.iter().map(|target| target.key.clone()).collect();
         keys.sort();
         keys.dedup();
-        let rows = dependent_rows(pool, repo_id, keys).await?;
+        let rows = dependent_rows(pool, repo_id, keys.clone()).await?;
+        let known = candidates(pool, repo_id, keys).await?;
 
         let mut next = Vec::new();
         for row in rows {
@@ -266,9 +267,13 @@ pub async fn dependents(
             let Some(dep_key) = key_of(&row.dep_name_lower) else {
                 continue;
             };
+            // The edge points at the version its requirement resolves to, the
+            // same rule `dependencies` applies. It counts only if that version
+            // is one of the targets.
+            let resolved = resolve(&known, &row.dep_name_lower, &row.req).map(|found| found.id);
             let Some(target) = frontier
                 .iter()
-                .find(|target| target.key == dep_key && target.accepts(&row.req))
+                .find(|target| target.key == dep_key && target.accepts(resolved))
             else {
                 continue;
             };
@@ -281,18 +286,15 @@ pub async fn dependents(
                 kind: row.kind,
                 optional: row.optional,
                 depends_on_crate: target.name.clone(),
-                depends_on_version: target.version.as_ref().map(|(_, text)| text.clone()),
+                depends_on_version: target.version.clone(),
                 approximate: true,
             });
-            if level < depth
-                && expanded.insert(row.version_id)
-                && let Ok(parsed) = Version::parse(&row.version)
-            {
+            if level < depth && expanded.insert(row.version_id) {
                 next.push(Target {
                     id: Some(row.version_id),
                     key: row.normalized_name,
                     name: row.crate_name,
-                    version: Some((parsed, row.version)),
+                    version: Some(row.version),
                 });
             }
         }
@@ -304,7 +306,9 @@ pub async fn dependents(
 /// The dependency tree of one cached version, walking up to `depth` levels.
 /// Each requirement resolves to the highest cached non-yanked version it
 /// matches. A requirement with no match, or a crate that is not cached, gives
-/// `resolved_version: None`. Each version's edges are listed once.
+/// `resolved_version: None`. One node per edge, so two edges from one version
+/// to the same crate give two nodes. Each version's edges are expanded once.
+/// Dev dependencies are not listed.
 ///
 /// # Errors
 ///
@@ -483,16 +487,14 @@ struct Target {
     id: Option<i64>,
     key: String,
     name: String,
-    version: Option<(Version, String)>,
+    version: Option<String>,
 }
 
 impl Target {
-    /// Whether an edge with requirement `req` points at this target.
-    fn accepts(&self, req: &str) -> bool {
-        match &self.version {
-            None => true,
-            Some((version, _)) => VersionReq::parse(req).is_ok_and(|req| req.matches(version)),
-        }
+    /// Whether an edge that resolves to the cached version `resolved` points at
+    /// this target. A crate-wide target takes every edge to its crate.
+    fn accepts(&self, resolved: Option<i64>) -> bool {
+        self.id.is_none_or(|id| resolved == Some(id))
     }
 }
 

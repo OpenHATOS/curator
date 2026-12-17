@@ -733,8 +733,11 @@ async fn graph_owner(
 
 /// `GET /api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependents?depth=`:
 /// cached versions that depend on this one, walking up to `depth` levels
-/// (default 3, clamped to 1 to 10). Requirements are matched against this
-/// version, so the answer is approximate.
+/// (default 3, clamped to 1 to 10). An edge counts only when its requirement
+/// resolves to this version, which is the highest cached non-yanked version it
+/// matches. So a yanked version has no dependents. Dev dependencies are stored
+/// but not followed, because Cargo does not build them for a consumer. The
+/// answer is approximate.
 #[utoipa::path(
     get,
     path = "/api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependents",
@@ -773,7 +776,10 @@ pub async fn dependents(
 /// `GET /api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependencies?depth=`:
 /// the dependency tree of this version. Each requirement resolves to the
 /// highest cached non-yanked version it matches, and is `null` when none does.
-/// Depth defaults to 3 and is clamped to 1 to 10. The answer is approximate.
+/// The result has one node per dependency edge, so a version with both a normal
+/// and a build edge to one crate lists it twice. Dev dependencies are stored but
+/// not followed, because Cargo does not build them for a consumer. Depth
+/// defaults to 3 and is clamped to 1 to 10. The answer is approximate.
 #[utoipa::path(
     get,
     path = "/api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependencies",
