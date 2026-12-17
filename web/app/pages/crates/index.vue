@@ -122,25 +122,25 @@ function isLocalRepo(repoName: string): boolean {
   <div class="flex w-full min-w-0 max-w-6xl flex-col gap-6">
     <div>
       <h1>Crates</h1>
-      <p class="mt-1 text-sm text-[#8c9aa9]">
+      <p class="mt-1 text-sm text-[var(--ui-text-muted)]">
         Every crate stored or cached across your collections, with the source that holds it.
       </p>
     </div>
 
-    <form class="flex flex-wrap items-end gap-4 rounded-md border border-[#253244] bg-[#121b27] p-4" role="search" @submit.prevent>
+    <form class="flex flex-wrap items-end gap-4 rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] p-4" role="search" @submit.prevent>
       <label class="flex min-w-56 flex-1 flex-col gap-1.5">
-        <span class="text-xs font-medium text-[#9aa7b5]">Search crate names</span>
+        <span class="text-xs font-medium text-[var(--ui-text-toned)]">Search crate names</span>
         <input
           v-model="searchText"
           name="q"
           type="search"
           autocomplete="off"
           placeholder="Filter by crate name…"
-          class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] placeholder:text-[#8c9aa9] focus:border-[#d9a441] focus:outline-none"
+          class="h-9 rounded-md border border-[var(--gallery-border-strong)] bg-[var(--gallery-wall)] px-3 text-sm text-[var(--ui-text-highlighted)] placeholder:text-[var(--ui-text-muted)] focus:border-[var(--ui-warning)] focus:outline-none"
         >
       </label>
       <label class="flex min-w-44 flex-col gap-1.5">
-        <span class="text-xs font-medium text-[#9aa7b5]">Repository</span>
+        <span class="text-xs font-medium text-[var(--ui-text-toned)]">Repository</span>
         <SelectWrap>
           <select
             v-model="repo"
@@ -157,11 +157,11 @@ function isLocalRepo(repoName: string): boolean {
       </label>
     </form>
 
-    <p v-if="loading && items.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>
-    <p v-else-if="failed && items.length === 0" class="text-sm text-[#f06b6b]">
+    <p v-if="loading && items.length === 0" class="text-sm text-[var(--ui-text-muted)]">Loading…</p>
+    <p v-else-if="failed && items.length === 0" class="text-sm text-[var(--ui-error)]">
       The crates could not be loaded.
     </p>
-    <p v-else-if="!loading && items.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+    <p v-else-if="!loading && items.length === 0" class="rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] px-4 py-4 text-sm text-[var(--ui-text-muted)]">
       No crates match.
     </p>
 
@@ -176,10 +176,10 @@ function isLocalRepo(repoName: string): boolean {
         />
       </div>
 
-      <div class="relative hidden w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27] sm:block">
+      <div class="relative hidden w-full min-w-0 overflow-x-auto rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] sm:block">
         <table class="w-full text-left text-sm">
           <caption class="sr-only">Crates, by repository and name</caption>
-          <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
+          <thead class="border-b border-[var(--gallery-border)] text-xs text-[var(--ui-text-muted)]">
             <tr>
               <th scope="col" class="px-4 py-2.5 font-medium">Name</th>
               <th scope="col" class="px-4 py-2.5 font-medium">Repository</th>
@@ -188,29 +188,29 @@ function isLocalRepo(repoName: string): boolean {
               <th scope="col" class="px-4 py-2.5 text-right font-medium">Versions</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-[#253244]">
+          <tbody class="divide-y divide-[var(--gallery-border)]">
             <tr
               v-for="crate in items"
               :key="`${crate.repo}/${crate.name}`"
-              class="hover:bg-[#1f2c3c]/40"
+              class="hover:bg-[var(--gallery-elevated)]/40"
             >
               <td class="px-4 py-2.5">
                 <NuxtLink
                   :to="crateHref(crate)"
-                  class="font-semibold text-[#f1f4f7] hover:underline"
+                  class="font-semibold text-[var(--ui-text-highlighted)] hover:underline"
                 >
                   {{ crate.name }}
                 </NuxtLink>
               </td>
-              <td class="px-4 py-2.5 text-[#9aa7b5]">{{ crate.repo }}</td>
+              <td class="px-4 py-2.5 text-[var(--ui-text-toned)]">{{ crate.repo }}</td>
               <td
                 class="px-4 py-2.5 text-xs"
-                :class="isLocalRepo(crate.repo) ? 'font-medium text-[#4f9a8f]' : 'text-[#8c9aa9]'"
+                :class="isLocalRepo(crate.repo) ? 'font-medium text-[var(--ui-success)]' : 'text-[var(--ui-text-muted)]'"
               >
                 {{ findCrateCreditLine(crate.repo, repos) }}
               </td>
-              <td class="px-4 py-2.5 font-mono text-xs text-[#c9d2dc]">{{ crate.latest ?? '—' }}</td>
-              <td class="px-4 py-2.5 text-right text-[#c9d2dc] tabular-nums">{{ crate.versions.toLocaleString() }}</td>
+              <td class="px-4 py-2.5 font-mono text-xs text-[var(--ui-text)]">{{ crate.latest ?? '—' }}</td>
+              <td class="px-4 py-2.5 text-right text-[var(--ui-text)] tabular-nums">{{ crate.versions.toLocaleString() }}</td>
             </tr>
           </tbody>
         </table>
@@ -225,7 +225,7 @@ function isLocalRepo(repoName: string): boolean {
         :disabled="page <= 1"
         @click="page -= 1"
       />
-      <span class="text-[#8c9aa9] tabular-nums">Page {{ page }} of {{ pageCount }}</span>
+      <span class="text-[var(--ui-text-muted)] tabular-nums">Page {{ page }} of {{ pageCount }}</span>
       <UButton
         label="Next"
         variant="outline"

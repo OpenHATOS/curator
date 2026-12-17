@@ -96,14 +96,14 @@ function isLocalRepo(repoName: string): boolean {
       <p
         v-if="stats"
         class="mt-1 text-sm"
-        :class="failingUpstreams.length > 0 ? 'text-[#d9a441]' : 'text-[#8c9aa9]'"
+        :class="failingUpstreams.length > 0 ? 'text-[var(--ui-warning)]' : 'text-[var(--ui-text-muted)]'"
       >
         {{ healthSentence }}
       </p>
       <p
         v-if="stats"
         data-testid="inventory-summary"
-        class="mt-2 text-xs text-[#8c9aa9] tabular-nums"
+        class="mt-2 text-xs text-[var(--ui-text-muted)] tabular-nums"
       >
         {{ stats.repos.toLocaleString() }} repositories · {{ stats.crates.toLocaleString() }} crates ·
         {{ stats.versions.toLocaleString() }} versions · {{ formatBytes(stats.blob_bytes) }} cached
@@ -115,10 +115,10 @@ function isLocalRepo(repoName: string): boolean {
       <div
         v-for="idx in 3"
         :key="idx"
-        class="h-28 animate-pulse rounded-[2px] border border-[#253244] bg-[#121b27]"
+        class="h-28 animate-pulse rounded-[2px] border border-[var(--gallery-border)] bg-[var(--gallery-panel)]"
       />
     </div>
-    <p v-else-if="failed && !stats" class="text-sm text-[#f06b6b]">
+    <p v-else-if="failed && !stats" class="text-sm text-[var(--ui-error)]">
       The overview could not be loaded.
     </p>
 
@@ -167,17 +167,17 @@ function isLocalRepo(repoName: string): boolean {
             :to="`/repos/${encodeURIComponent(upstream.repo)}`"
           />
         </div>
-        <p v-else class="text-sm text-[#8c9aa9]">No repositories configured.</p>
+        <p v-else class="text-sm text-[var(--ui-text-muted)]">No repositories configured.</p>
       </section>
 
       <!-- Upstream notice panel when degraded -->
       <StatusNotice v-if="failingUpstreams.length > 0">
         <div class="flex flex-col gap-1">
           <p v-for="upstream in failingUpstreams" :key="upstream.repo">
-            <span class="font-semibold text-[#f1f4f7]">{{ upstream.repo }}</span>
+            <span class="font-semibold text-[var(--ui-text-highlighted)]">{{ upstream.repo }}</span>
             is reporting an upstream error<template v-if="upstream.last_error">: {{ upstream.last_error }}</template>.
             Cached crates remain available; uncached lookups fail closed.
-            <span v-if="upstream.last_checked_at" class="text-xs text-[#9aa7b5]">
+            <span v-if="upstream.last_checked_at" class="text-xs text-[var(--ui-text-toned)]">
               (Last checked <RelativeTime :at="upstream.last_checked_at" />)
             </span>
           </p>
@@ -190,7 +190,7 @@ function isLocalRepo(repoName: string): boolean {
           <h2 id="crates-heading">Crates</h2>
           <NuxtLink
             to="/crates"
-            class="text-xs font-medium text-[#c9d2dc] hover:text-[#f1f4f7] hover:underline"
+            class="text-xs font-medium text-[var(--ui-text)] hover:text-[var(--ui-text-highlighted)] hover:underline"
           >
             Browse all crates
           </NuxtLink>
@@ -207,9 +207,9 @@ function isLocalRepo(repoName: string): boolean {
             :permanent="isLocalRepo(crate.repo)"
           />
         </div>
-        <p v-else class="rounded-[2px] border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+        <p v-else class="rounded-[2px] border border-[var(--gallery-border)] bg-[var(--gallery-panel)] px-4 py-4 text-sm text-[var(--ui-text-muted)]">
           No crates cached or published yet. Configure cargo on
-          <NuxtLink to="/setup" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">Cargo setup</NuxtLink>
+          <NuxtLink to="/setup" class="text-[var(--ui-text)] underline hover:text-[var(--ui-text-highlighted)]">Cargo setup</NuxtLink>
           to begin pulling or publishing crates.
         </p>
       </section>
@@ -220,15 +220,15 @@ function isLocalRepo(repoName: string): boolean {
           <h2 id="activity-heading">Recent activity</h2>
           <NuxtLink
             to="/audit"
-            class="text-xs font-medium text-[#c9d2dc] hover:text-[#f1f4f7] hover:underline"
+            class="text-xs font-medium text-[var(--ui-text)] hover:text-[var(--ui-text-highlighted)] hover:underline"
           >
             Full audit log
           </NuxtLink>
         </div>
-        <div class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
+        <div class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)]">
           <table v-if="audit.length > 0" class="w-full text-left text-sm">
             <caption class="sr-only">The ten most recent audit entries</caption>
-            <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
+            <thead class="border-b border-[var(--gallery-border)] text-xs text-[var(--ui-text-muted)]">
               <tr>
                 <th scope="col" class="px-4 py-2.5 font-medium">When</th>
                 <th scope="col" class="px-4 py-2.5 font-medium">Actor</th>
@@ -236,16 +236,16 @@ function isLocalRepo(repoName: string): boolean {
                 <th scope="col" class="px-4 py-2.5 font-medium">Target</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-[#253244]">
-              <tr v-for="entry in audit" :key="entry.id" class="hover:bg-[#1f2c3c]/40">
-                <td class="px-4 py-2 whitespace-nowrap text-[#9aa7b5]"><RelativeTime :at="entry.at" /></td>
-                <td class="px-4 py-2 text-[#e8ecf0]">{{ entry.actor }}</td>
-                <td class="px-4 py-2 font-mono text-xs text-[#c9d2dc]">{{ entry.action }}</td>
-                <td class="px-4 py-2 text-[#c9d2dc]">{{ entry.target }}</td>
+            <tbody class="divide-y divide-[var(--gallery-border)]">
+              <tr v-for="entry in audit" :key="entry.id" class="hover:bg-[var(--gallery-elevated)]/40">
+                <td class="px-4 py-2 whitespace-nowrap text-[var(--ui-text-toned)]"><RelativeTime :at="entry.at" /></td>
+                <td class="px-4 py-2 text-[var(--color-gallery-100)]">{{ entry.actor }}</td>
+                <td class="px-4 py-2 font-mono text-xs text-[var(--ui-text)]">{{ entry.action }}</td>
+                <td class="px-4 py-2 text-[var(--ui-text)]">{{ entry.target }}</td>
               </tr>
             </tbody>
           </table>
-          <p v-else class="px-4 py-4 text-sm text-[#8c9aa9]">No activity yet.</p>
+          <p v-else class="px-4 py-4 text-sm text-[var(--ui-text-muted)]">No activity yet.</p>
         </div>
       </section>
     </template>

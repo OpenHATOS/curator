@@ -21,7 +21,7 @@ describe('CollectionLabel', () => {
     expect(text.indexOf('Remote cache')).toBeLessThan(
       text.indexOf('On loan from index.crates.io'),
     )
-    expect(wrapper.html()).toContain('outline-[#d9a441]')
+    expect(wrapper.html()).toContain('outline-[var(--ui-warning)]')
     expect(wrapper.get('a').attributes('href')).toBe('/repos/crates-io')
   })
 

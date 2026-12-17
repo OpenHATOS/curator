@@ -87,26 +87,26 @@ async function copy(text: string, label: string) {
   <div class="flex max-w-3xl flex-col gap-7">
     <div>
       <h1>Cargo setup</h1>
-      <p class="mt-1 text-sm text-[#8c9aa9]">
+      <p class="mt-1 text-sm text-[var(--ui-text-muted)]">
         Add this to a project so cargo uses a virtual repo from curator.
       </p>
     </div>
 
-    <p v-if="loading" class="text-sm text-[#8c9aa9]">Loading…</p>
-    <p v-else-if="failed" class="text-sm text-[#f06b6b]">The setup details could not be loaded.</p>
+    <p v-if="loading" class="text-sm text-[var(--ui-text-muted)]">Loading…</p>
+    <p v-else-if="failed" class="text-sm text-[var(--ui-error)]">The setup details could not be loaded.</p>
 
     <template v-else>
-      <p v-if="virtualRepos.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+      <p v-if="virtualRepos.length === 0" class="rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] px-4 py-4 text-sm text-[var(--ui-text-muted)]">
         There are no virtual repositories yet.
-        <NuxtLink to="/repos/new" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">
+        <NuxtLink to="/repos/new" class="text-[var(--ui-text)] underline hover:text-[var(--ui-text-highlighted)]">
           Create one
         </NuxtLink>
         first.
       </p>
 
-      <form v-else class="grid gap-4 rounded-md border border-[#253244] bg-[#121b27] p-4 sm:grid-cols-2" novalidate @submit.prevent>
+      <form v-else class="grid gap-4 rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] p-4 sm:grid-cols-2" novalidate @submit.prevent>
         <label class="flex flex-col gap-1.5">
-          <span class="text-sm font-medium text-[#e8ecf0]">Virtual repository</span>
+          <span class="text-sm font-medium text-[var(--color-gallery-100)]">Virtual repository</span>
           <SelectWrap>
             <select
               v-model="virtualRepo"
@@ -123,8 +123,8 @@ async function copy(text: string, label: string) {
       </form>
 
       <template v-if="virtualRepos.length > 0 && !registryError">
-        <p class="text-sm text-[#8c9aa9]">
-          Base URL: <span class="font-mono text-[#e8ecf0] break-all">{{ base }}</span>
+        <p class="text-sm text-[var(--ui-text-muted)]">
+          Base URL: <span class="font-mono text-[var(--color-gallery-100)] break-all">{{ base }}</span>
         </p>
 
         <section aria-labelledby="config-heading" class="flex flex-col gap-2">
@@ -140,7 +140,7 @@ async function copy(text: string, label: string) {
               @click="copy(snippet.config, 'Config')"
             />
           </div>
-          <pre class="overflow-x-auto rounded-md border border-[#253244] bg-[#0f1722] p-4 font-mono text-sm text-[#e8ecf0]"><code>{{ snippet.config }}</code></pre>
+          <pre class="overflow-x-auto rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-chrome)] p-4 font-mono text-sm text-[var(--color-gallery-100)]"><code>{{ snippet.config }}</code></pre>
         </section>
 
         <section aria-labelledby="login-heading" class="flex flex-col gap-2">
@@ -156,16 +156,16 @@ async function copy(text: string, label: string) {
               @click="copy(snippet.login, 'Login command')"
             />
           </div>
-          <pre class="overflow-x-auto rounded-md border border-[#253244] bg-[#0f1722] p-4 font-mono text-sm text-[#e8ecf0]"><code>{{ snippet.login }}</code></pre>
+          <pre class="overflow-x-auto rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-chrome)] p-4 font-mono text-sm text-[var(--color-gallery-100)]"><code>{{ snippet.login }}</code></pre>
         </section>
 
-        <ul class="flex list-disc flex-col gap-1 pl-5 text-sm text-[#8c9aa9]">
+        <ul class="flex list-disc flex-col gap-1 pl-5 text-sm text-[var(--ui-text-muted)]">
           <li v-for="note in snippet.notes" :key="note">{{ note }}</li>
         </ul>
 
-        <p class="text-sm text-[#c9d2dc]">
+        <p class="text-sm text-[var(--ui-text)]">
           For CI,
-          <NuxtLink to="/tokens?create=read" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">create a read token</NuxtLink>.
+          <NuxtLink to="/tokens?create=read" class="text-[var(--ui-text)] underline hover:text-[var(--ui-text-highlighted)]">create a read token</NuxtLink>.
         </p>
       </template>
     </template>

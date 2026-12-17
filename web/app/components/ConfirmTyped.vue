@@ -43,9 +43,9 @@ function onOpenUpdate(value: boolean) {
   <UModal :open="open" :title="title" @update:open="onOpenUpdate">
     <template #body>
       <form class="flex flex-col gap-4" @submit.prevent="confirm">
-        <p class="text-sm text-[#c9d2dc]">{{ message }}</p>
+        <p class="text-sm text-[var(--ui-text)]">{{ message }}</p>
         <div class="flex flex-col gap-1.5">
-          <label :for="inputId" class="text-sm text-[#c9d2dc]">Type <strong class="text-[#f1f4f7]">{{ expected }}</strong> to confirm</label>
+          <label :for="inputId" class="text-sm text-[var(--ui-text)]">Type <strong class="text-[var(--ui-text-highlighted)]">{{ expected }}</strong> to confirm</label>
           <input
             :id="inputId"
             v-model="typed"
@@ -53,7 +53,7 @@ function onOpenUpdate(value: boolean) {
             type="text"
             autocomplete="off"
             spellcheck="false"
-            class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 font-mono text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none"
+            class="h-9 rounded-md border border-[var(--gallery-border-strong)] bg-[var(--gallery-wall)] px-3 font-mono text-sm text-[var(--ui-text-highlighted)] focus:border-[var(--ui-warning)] focus:outline-none"
           >
         </div>
       </form>

@@ -137,11 +137,11 @@ async function logout() {
 </script>
 
 <template>
-  <div class="flex min-h-screen flex-col bg-[#17212e] text-[#c9d2dc]">
-    <header class="sticky top-0 z-30 flex h-[52px] shrink-0 items-center gap-3 border-b border-[#253244] bg-[#0f1722] px-4 lg:px-6">
+  <div class="flex min-h-screen flex-col bg-[var(--gallery-wall)] text-[var(--ui-text)]">
+    <header class="sticky top-0 z-30 flex h-[52px] shrink-0 items-center gap-3 border-b border-[var(--gallery-border)] bg-[var(--gallery-chrome)] px-4 lg:px-6">
       <button
         type="button"
-        class="inline-flex size-8 items-center justify-center rounded-md text-[#9aa7b5] transition-colors duration-150 hover:bg-[#1f2c3c] hover:text-[#f1f4f7] md:hidden"
+        class="inline-flex size-8 items-center justify-center rounded-md text-[var(--ui-text-toned)] transition-colors duration-150 hover:bg-[var(--gallery-elevated)] hover:text-[var(--ui-text-highlighted)] md:hidden"
         aria-label="Toggle navigation menu"
         :aria-expanded="mobileNavOpen"
         aria-controls="mobile-nav-drawer"
@@ -152,10 +152,10 @@ async function logout() {
 
       <NuxtLink
         to="/"
-        class="flex shrink-0 items-baseline gap-2 rounded-sm text-[#f1f4f7] no-underline"
+        class="flex shrink-0 items-baseline gap-2 rounded-sm text-[var(--ui-text-highlighted)] no-underline"
       >
         <span class="text-[17px] font-bold tracking-[0.01em]">curator</span>
-        <span class="hidden text-xs font-medium text-[#8c9aa9] sm:inline">OpenHATOS</span>
+        <span class="hidden text-xs font-medium text-[var(--ui-text-muted)] sm:inline">OpenHATOS</span>
       </NuxtLink>
 
       <form
@@ -167,7 +167,7 @@ async function logout() {
         <div class="relative flex items-center">
           <UIcon
             name="i-lucide-search"
-            class="pointer-events-none absolute left-2.5 size-3.5 text-[#8c9aa9]"
+            class="pointer-events-none absolute left-2.5 size-3.5 text-[var(--ui-text-muted)]"
             aria-hidden="true"
           />
           <input
@@ -178,11 +178,11 @@ async function logout() {
             aria-label="Find a crate"
             placeholder="Find a crate…"
             autocomplete="off"
-            class="h-8 w-56 rounded-md border border-[#2c3b4f] bg-[#121b27] pr-10 pl-8 text-[13px] text-[#f1f4f7] placeholder:text-[#8c9aa9] focus:border-[#d9a441] focus:outline-none md:w-72 lg:w-88"
+            class="h-8 w-56 rounded-md border border-[var(--gallery-border-strong)] bg-[var(--gallery-panel)] pr-10 pl-8 text-[13px] text-[var(--ui-text-highlighted)] placeholder:text-[var(--ui-text-muted)] focus:border-[var(--ui-warning)] focus:outline-none md:w-72 lg:w-88"
           >
           <kbd
             aria-hidden="true"
-            class="pointer-events-none absolute right-2 rounded border border-[#2c3b4f] px-1 py-0.5 font-sans text-[10px] leading-none text-[#8c9aa9]"
+            class="pointer-events-none absolute right-2 rounded border border-[var(--gallery-border-strong)] px-1 py-0.5 font-sans text-[10px] leading-none text-[var(--ui-text-muted)]"
           >
             ⌘K
           </kbd>
@@ -193,10 +193,10 @@ async function logout() {
         <div
           v-if="me"
           data-testid="identity-badge"
-          class="flex items-center gap-1.5 text-[13px] text-[#9aa7b5]"
+          class="flex items-center gap-1.5 text-[13px] text-[var(--ui-text-toned)]"
         >
-          <span class="max-w-28 truncate font-semibold text-[#e8ecf0] sm:max-w-none">{{ me.username }}</span>
-          <span aria-hidden="true" class="text-[#6b7a8a]">·</span>
+          <span class="max-w-28 truncate font-semibold text-[var(--color-gallery-100)] sm:max-w-none">{{ me.username }}</span>
+          <span aria-hidden="true" class="text-[var(--color-gallery-500)]">·</span>
           <span>{{ me.role }}</span>
         </div>
 
@@ -212,12 +212,12 @@ async function logout() {
     </header>
 
     <div class="flex min-h-0 w-full min-w-0 flex-1">
-      <aside class="hidden w-[212px] shrink-0 flex-col border-r border-[#253244] bg-[#121b27] px-3 py-5 md:flex">
+      <aside class="hidden w-[212px] shrink-0 flex-col border-r border-[var(--gallery-border)] bg-[var(--gallery-panel)] px-3 py-5 md:flex">
         <nav aria-label="Main" class="flex flex-col gap-0.5">
           <template v-for="(section, sIdx) in visibleSections" :key="section.heading ?? sIdx">
             <div
               v-if="section.heading"
-              class="mt-4 mb-1.5 px-3 text-[11px] font-medium tracking-[0.08em] text-[#8b99a8] uppercase"
+              class="mt-4 mb-1.5 px-3 text-[11px] font-medium tracking-[0.08em] text-[var(--gallery-nav-heading)] uppercase"
             >
               {{ section.heading }}
             </div>
@@ -228,8 +228,8 @@ async function logout() {
               class="flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm transition-colors duration-150"
               :class="
                 isLinkActive(link)
-                  ? 'bg-[#1f2c3c] font-medium text-[#f1f4f7]'
-                  : 'text-[#9aa7b5] hover:bg-[#1f2c3c]/60 hover:text-[#f1f4f7]'
+                  ? 'bg-[var(--gallery-elevated)] font-medium text-[var(--ui-text-highlighted)]'
+                  : 'text-[var(--ui-text-toned)] hover:bg-[var(--gallery-elevated)]/60 hover:text-[var(--ui-text-highlighted)]'
               "
             >
               <UIcon :name="link.icon" class="size-4 shrink-0" aria-hidden="true" />
@@ -245,12 +245,12 @@ async function logout() {
         id="mobile-nav-drawer"
         class="fixed inset-x-0 top-[52px] bottom-0 z-40 flex md:hidden"
       >
-        <div class="flex w-64 max-w-[85vw] flex-col gap-4 overflow-y-auto border-r border-[#253244] bg-[#121b27] px-3 py-4 shadow-xl">
+        <div class="flex w-64 max-w-[85vw] flex-col gap-4 overflow-y-auto border-r border-[var(--gallery-border)] bg-[var(--gallery-panel)] px-3 py-4 shadow-xl">
           <form role="search" aria-label="Find a crate" class="sm:hidden" @submit.prevent="submitSearch">
             <div class="relative flex items-center">
               <UIcon
                 name="i-lucide-search"
-                class="pointer-events-none absolute left-2.5 size-3.5 text-[#8c9aa9]"
+                class="pointer-events-none absolute left-2.5 size-3.5 text-[var(--ui-text-muted)]"
                 aria-hidden="true"
               />
               <input
@@ -260,7 +260,7 @@ async function logout() {
                 aria-label="Find a crate"
                 placeholder="Find a crate…"
                 autocomplete="off"
-                class="h-9 w-full rounded-md border border-[#2c3b4f] bg-[#17212e] pr-3 pl-8 text-sm text-[#f1f4f7] placeholder:text-[#8c9aa9] focus:border-[#d9a441] focus:outline-none"
+                class="h-9 w-full rounded-md border border-[var(--gallery-border-strong)] bg-[var(--gallery-wall)] pr-3 pl-8 text-sm text-[var(--ui-text-highlighted)] placeholder:text-[var(--ui-text-muted)] focus:border-[var(--ui-warning)] focus:outline-none"
               >
             </div>
           </form>
@@ -269,7 +269,7 @@ async function logout() {
             <template v-for="(section, sIdx) in visibleSections" :key="section.heading ?? sIdx">
               <div
                 v-if="section.heading"
-                class="mt-4 mb-1.5 px-3 text-[11px] font-medium tracking-[0.08em] text-[#8b99a8] uppercase"
+                class="mt-4 mb-1.5 px-3 text-[11px] font-medium tracking-[0.08em] text-[var(--gallery-nav-heading)] uppercase"
               >
                 {{ section.heading }}
               </div>
@@ -280,8 +280,8 @@ async function logout() {
                 class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors duration-150"
                 :class="
                   isLinkActive(link)
-                    ? 'bg-[#1f2c3c] font-medium text-[#f1f4f7]'
-                    : 'text-[#9aa7b5] hover:bg-[#1f2c3c]/60 hover:text-[#f1f4f7]'
+                    ? 'bg-[var(--gallery-elevated)] font-medium text-[var(--ui-text-highlighted)]'
+                    : 'text-[var(--ui-text-toned)] hover:bg-[var(--gallery-elevated)]/60 hover:text-[var(--ui-text-highlighted)]'
                 "
               >
                 <UIcon :name="link.icon" class="size-4 shrink-0" aria-hidden="true" />

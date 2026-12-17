@@ -61,27 +61,27 @@ async function submit() {
 </script>
 
 <template>
-  <main class="flex min-h-screen items-center justify-center bg-[#17212e] p-6">
-    <div class="w-full max-w-sm rounded-[2px] bg-[#e8ecf0] p-6 text-[#0f141b] shadow-[0_20px_48px_rgba(7,12,18,0.5)]">
+  <main class="flex min-h-screen items-center justify-center bg-[var(--gallery-wall)] p-6">
+    <div class="w-full max-w-sm rounded-[2px] bg-[var(--label-bg)] p-6 text-[var(--label-ink)] shadow-[0_20px_48px_rgba(7,12,18,0.5)]">
       <div>
-        <h1 class="text-[1.375rem] font-bold tracking-[-0.01em] text-[#0f141b]">Sign in to curator</h1>
-        <p class="mt-1 text-[13px] text-[#39424e]">OpenHATOS cargo registry</p>
+        <h1 class="text-[1.375rem] font-bold tracking-[-0.01em] text-[var(--label-ink)]">Sign in to curator</h1>
+        <p class="mt-1 text-[13px] text-[var(--label-muted)]">OpenHATOS cargo registry</p>
       </div>
 
-      <div class="mt-4 flex flex-col gap-4 border-t border-[#c5ccd4] pt-4">
+      <div class="mt-4 flex flex-col gap-4 border-t border-[var(--label-rule)] pt-4">
         <StatusNotice v-if="expired">
           <span>Your session ended. Sign in again.</span>
         </StatusNotice>
 
-        <p v-if="methods === null && !methodsFailed" class="text-sm text-[#4d5764]">Loading…</p>
-        <p v-if="noMethods" class="text-sm font-medium text-[#b91c1c]">
+        <p v-if="methods === null && !methodsFailed" class="text-sm text-[var(--label-subtle)]">Loading…</p>
+        <p v-if="noMethods" class="text-sm font-medium text-[var(--label-red)]">
           No sign-in method is enabled on this server. Ask the administrator to check the server configuration.
         </p>
 
         <a
           v-if="showGithub"
           :href="githubHref"
-          class="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#0f141b] px-4 py-2.5 text-sm font-semibold text-[#f1f4f7] transition-colors duration-150 hover:bg-[#1f2c3c] focus-visible:outline-2 focus-visible:outline-[#d9a441] focus-visible:outline-offset-2"
+          class="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[var(--label-ink)] px-4 py-2.5 text-sm font-semibold text-[var(--ui-text-highlighted)] transition-colors duration-150 hover:bg-[var(--gallery-elevated)] focus-visible:outline-2 focus-visible:outline-[var(--ui-warning)] focus-visible:outline-offset-2"
         >
           <UIcon name="i-lucide-git-branch" class="size-4" aria-hidden="true" />
           <span>Sign in with GitHub</span>
@@ -94,7 +94,7 @@ async function submit() {
         >
           <summary
             v-if="showGithub"
-            class="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-[#39424e] hover:text-[#0f141b] hover:underline [&::-webkit-details-marker]:hidden"
+            class="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-[var(--label-muted)] hover:text-[var(--label-ink)] hover:underline [&::-webkit-details-marker]:hidden"
           >
             <UIcon
               name="i-lucide-chevron-right"
@@ -107,40 +107,40 @@ async function submit() {
             <div
               v-if="invalid"
               role="alert"
-              class="flex items-start gap-2.5 rounded-[2px] border border-[#b91c1c]/35 bg-[#fee2e2] px-3 py-2.5 text-sm text-[#991b1b]"
+              class="flex items-start gap-2.5 rounded-[2px] border border-[var(--label-red)]/35 bg-[var(--color-refusal-100)] px-3 py-2.5 text-sm text-[var(--color-refusal-800)]"
             >
-              <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-4 shrink-0 text-[#b91c1c]" aria-hidden="true" />
+              <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-4 shrink-0 text-[var(--label-red)]" aria-hidden="true" />
               <span>Invalid username or password</span>
             </div>
 
             <label class="flex flex-col gap-1.5">
-              <span class="text-xs font-semibold text-[#39424e]">Username</span>
+              <span class="text-xs font-semibold text-[var(--label-muted)]">Username</span>
               <input
                 v-model="username"
                 name="username"
                 type="text"
                 autocomplete="username"
                 required
-                class="h-9 w-full rounded-md border border-[#b6c0cc] bg-white px-3 text-sm text-[#0f141b] placeholder:text-[#5a6573] focus:border-[#0f141b] focus:outline-none"
+                class="h-9 w-full rounded-md border border-[var(--label-input-border)] bg-white px-3 text-sm text-[var(--label-ink)] placeholder:text-[var(--label-input-placeholder)] focus:border-[var(--label-ink)] focus:outline-none"
               >
             </label>
 
             <label class="flex flex-col gap-1.5">
-              <span class="text-xs font-semibold text-[#39424e]">Password</span>
+              <span class="text-xs font-semibold text-[var(--label-muted)]">Password</span>
               <input
                 v-model="password"
                 name="password"
                 type="password"
                 autocomplete="current-password"
                 required
-                class="h-9 w-full rounded-md border border-[#b6c0cc] bg-white px-3 text-sm text-[#0f141b] placeholder:text-[#5a6573] focus:border-[#0f141b] focus:outline-none"
+                class="h-9 w-full rounded-md border border-[var(--label-input-border)] bg-white px-3 text-sm text-[var(--label-ink)] placeholder:text-[var(--label-input-placeholder)] focus:border-[var(--label-ink)] focus:outline-none"
               >
             </label>
 
             <button
               type="submit"
               :disabled="pending"
-              class="inline-flex h-9 w-full items-center justify-center rounded-md bg-[#0f141b] px-4 text-sm font-semibold text-[#f1f4f7] transition-colors duration-150 hover:bg-[#1f2c3c] disabled:opacity-60"
+              class="inline-flex h-9 w-full items-center justify-center rounded-md bg-[var(--label-ink)] px-4 text-sm font-semibold text-[var(--ui-text-highlighted)] transition-colors duration-150 hover:bg-[var(--gallery-elevated)] disabled:opacity-60"
             >
               {{ pending ? 'Signing in…' : 'Sign in' }}
             </button>

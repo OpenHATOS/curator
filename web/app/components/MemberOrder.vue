@@ -121,11 +121,11 @@ async function save() {
       v-for="[remote, local] in remoteAboveLocal"
       :key="`${remote}|${local}`"
       role="alert"
-      class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/40 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
+      class="flex items-start gap-3 rounded-[2px] border border-[var(--ui-warning)]/40 bg-[var(--gallery-elevated)] px-4 py-3 text-sm text-[var(--label-bg)]"
     >
       <UIcon
         name="i-lucide-triangle-alert"
-        class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
+        class="mt-0.5 size-4 shrink-0 text-[var(--ui-warning)]"
         aria-hidden="true"
       />
       <span>
@@ -138,24 +138,24 @@ async function save() {
         v-for="(member, index) in order"
         :key="member"
         :data-member="member"
-        class="flex items-center gap-3 rounded-[2px] bg-[#e8ecf0] px-3 py-2.5 text-[#0f141b]"
+        class="flex items-center gap-3 rounded-[2px] bg-[var(--label-bg)] px-3 py-2.5 text-[var(--label-ink)]"
       >
         <UIcon
           v-if="isOwner"
           data-handle
           name="i-lucide-grip-vertical"
-          class="size-4 shrink-0 cursor-grab text-[#4d5764]"
+          class="size-4 shrink-0 cursor-grab text-[var(--label-subtle)]"
           aria-hidden="true"
         />
-        <span class="w-5 shrink-0 text-xs font-semibold text-[#4d5764] tabular-nums">{{ index + 1 }}.</span>
+        <span class="w-5 shrink-0 text-xs font-semibold text-[var(--label-subtle)] tabular-nums">{{ index + 1 }}.</span>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span class="text-sm font-bold text-[#0f141b] break-all">{{ member }}</span>
-            <span v-if="kindOf(member)" class="text-xs text-[#39424e]">{{ kindOf(member) }}</span>
+            <span class="text-sm font-bold text-[var(--label-ink)] break-all">{{ member }}</span>
+            <span v-if="kindOf(member)" class="text-xs text-[var(--label-muted)]">{{ kindOf(member) }}</span>
           </div>
           <div
             class="mt-0.5 text-xs"
-            :class="kindOf(member) === 'local' ? 'font-semibold text-[#196157]' : 'text-[#4d5764]'"
+            :class="kindOf(member) === 'local' ? 'font-semibold text-[var(--label-patina)]' : 'text-[var(--label-subtle)]'"
           >
             {{ findCrateCreditLine(member, allRepos) }}
           </div>
@@ -166,7 +166,7 @@ async function save() {
             data-move="up"
             :aria-label="`Move ${member} up`"
             :disabled="index === 0"
-            class="inline-flex size-7 items-center justify-center rounded-sm text-[#39424e] transition-colors duration-150 hover:bg-[#d5dce4] hover:text-[#0f141b] disabled:pointer-events-none disabled:opacity-30"
+            class="inline-flex size-7 items-center justify-center rounded-sm text-[var(--label-muted)] transition-colors duration-150 hover:bg-[var(--label-control-hover)] hover:text-[var(--label-ink)] disabled:pointer-events-none disabled:opacity-30"
             @click="move(member, -1)"
           >
             <UIcon name="i-lucide-arrow-up" class="size-4" aria-hidden="true" />
@@ -176,7 +176,7 @@ async function save() {
             data-move="down"
             :aria-label="`Move ${member} down`"
             :disabled="index === order.length - 1"
-            class="inline-flex size-7 items-center justify-center rounded-sm text-[#39424e] transition-colors duration-150 hover:bg-[#d5dce4] hover:text-[#0f141b] disabled:pointer-events-none disabled:opacity-30"
+            class="inline-flex size-7 items-center justify-center rounded-sm text-[var(--label-muted)] transition-colors duration-150 hover:bg-[var(--label-control-hover)] hover:text-[var(--label-ink)] disabled:pointer-events-none disabled:opacity-30"
             @click="move(member, 1)"
           >
             <UIcon name="i-lucide-arrow-down" class="size-4" aria-hidden="true" />
@@ -184,7 +184,7 @@ async function save() {
           <button
             type="button"
             :aria-label="`Remove ${member}`"
-            class="inline-flex size-7 items-center justify-center rounded-sm text-[#39424e] transition-colors duration-150 hover:bg-[#fee2e2] hover:text-[#b91c1c]"
+            class="inline-flex size-7 items-center justify-center rounded-sm text-[var(--label-muted)] transition-colors duration-150 hover:bg-[var(--color-refusal-100)] hover:text-[var(--label-red)]"
             @click="remove(member)"
           >
             <UIcon name="i-lucide-x" class="size-4" aria-hidden="true" />
@@ -192,17 +192,17 @@ async function save() {
         </div>
       </li>
     </ol>
-    <p v-if="order.length === 0" class="text-sm text-[#8c9aa9]">
+    <p v-if="order.length === 0" class="text-sm text-[var(--ui-text-muted)]">
       {{ isOwner ? 'No members yet. Add one below.' : 'No members yet.' }}
     </p>
 
     <template v-if="isOwner">
       <label class="flex max-w-xs flex-col gap-1.5">
-        <span class="text-xs font-medium text-[#9aa7b5]">Add member</span>
+        <span class="text-xs font-medium text-[var(--ui-text-toned)]">Add member</span>
         <SelectWrap>
           <select
             name="add_member"
-            class="gallery-select bg-[#121b27]"
+            class="gallery-select bg-[var(--gallery-panel)]"
             :disabled="candidates.length === 0"
             @change="addMember"
           >

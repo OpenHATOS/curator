@@ -95,7 +95,7 @@ async function explain() {
 </script>
 
 <template>
-  <section aria-labelledby="explain-heading" class="flex flex-col gap-4 rounded-md border border-[#253244] bg-[#121b27] p-5">
+  <section aria-labelledby="explain-heading" class="flex flex-col gap-4 rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] p-5">
     <h2 id="explain-heading">Which member serves a crate?</h2>
 
     <form class="flex flex-wrap items-end gap-3" novalidate @submit.prevent="explain">
@@ -111,32 +111,32 @@ async function explain() {
         class="rounded-[2px] border px-4 py-3"
         :class="
           result.fail_closed
-            ? 'border-[#f06b6b]/40 bg-[#1f2c3c]'
+            ? 'border-[var(--ui-error)]/40 bg-[var(--gallery-elevated)]'
             : result.owner
-              ? 'border-[#4f9a8f]/40 bg-[#1f2c3c]'
-              : 'border-[#2c3b4f] bg-[#17212e]'
+              ? 'border-[var(--ui-success)]/40 bg-[var(--gallery-elevated)]'
+              : 'border-[var(--gallery-border-strong)] bg-[var(--gallery-wall)]'
         "
       >
-        <p role="status" class="text-base font-semibold text-[#f1f4f7]">{{ headline }}</p>
-        <p class="mt-1 text-sm text-[#c9d2dc]">{{ decisionReason }}</p>
+        <p role="status" class="text-base font-semibold text-[var(--ui-text-highlighted)]">{{ headline }}</p>
+        <p class="mt-1 text-sm text-[var(--ui-text)]">{{ decisionReason }}</p>
       </div>
 
       <!-- Decision 2: why, in hanging order -->
       <div class="flex flex-col gap-2">
-        <h3 class="text-xs font-medium tracking-[0.04em] text-[#8c9aa9] uppercase">Check order</h3>
+        <h3 class="text-xs font-medium tracking-[0.04em] text-[var(--ui-text-muted)] uppercase">Check order</h3>
         <ol class="flex flex-col gap-2">
           <li
             v-for="(row, index) in rows"
             :key="row.member"
             :data-member="row.member"
-            class="flex items-center justify-between gap-3 rounded-md border border-[#253244] bg-[#17212e] px-3.5 py-2.5"
+            class="flex items-center justify-between gap-3 rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-wall)] px-3.5 py-2.5"
           >
             <div class="min-w-0 flex-1">
               <div class="flex items-baseline gap-2">
-                <span class="text-xs text-[#8c9aa9] tabular-nums">{{ index + 1 }}.</span>
-                <span class="font-medium text-[#f1f4f7] break-all">{{ row.member }}</span>
+                <span class="text-xs text-[var(--ui-text-muted)] tabular-nums">{{ index + 1 }}.</span>
+                <span class="font-medium text-[var(--ui-text-highlighted)] break-all">{{ row.member }}</span>
               </div>
-              <p class="mt-0.5 text-xs text-[#8c9aa9]">{{ stateWhy(row.state) }}</p>
+              <p class="mt-0.5 text-xs text-[var(--ui-text-muted)]">{{ stateWhy(row.state) }}</p>
             </div>
             <UBadge
               :label="stateLabel(row.state)"

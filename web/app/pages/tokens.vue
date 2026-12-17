@@ -156,25 +156,25 @@ function scopeVariant(scope: Scope): 'solid' | 'subtle' {
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div>
         <h1>Tokens</h1>
-        <p class="mt-1 text-sm text-[#8c9aa9]">
+        <p class="mt-1 text-sm text-[var(--ui-text-muted)]">
           API tokens for cargo CLI logins and CI pipelines.
         </p>
       </div>
       <UButton label="New token" icon="i-lucide-plus" @click="openCreate" />
     </div>
 
-    <p v-if="loading && tokens.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>
-    <p v-else-if="failed && tokens.length === 0" class="text-sm text-[#f06b6b]">
+    <p v-if="loading && tokens.length === 0" class="text-sm text-[var(--ui-text-muted)]">Loading…</p>
+    <p v-else-if="failed && tokens.length === 0" class="text-sm text-[var(--ui-error)]">
       The tokens could not be loaded.
     </p>
-    <p v-else-if="tokens.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
+    <p v-else-if="tokens.length === 0" class="rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)] px-4 py-4 text-sm text-[var(--ui-text-muted)]">
       No tokens yet.
     </p>
 
-    <div v-else class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
+    <div v-else class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[var(--gallery-border)] bg-[var(--gallery-panel)]">
       <table class="w-full text-left text-sm">
         <caption class="sr-only">Active API tokens</caption>
-        <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
+        <thead class="border-b border-[var(--gallery-border)] text-xs text-[var(--ui-text-muted)]">
           <tr>
             <th scope="col" class="px-4 py-2.5 font-medium">Name</th>
             <th scope="col" class="px-4 py-2.5 font-medium">Scopes</th>
@@ -185,9 +185,9 @@ function scopeVariant(scope: Scope): 'solid' | 'subtle' {
             <th scope="col" class="px-4 py-2.5 text-right font-medium"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-[#253244]">
-          <tr v-for="token in tokens" :key="token.id" class="hover:bg-[#1f2c3c]/40">
-            <td class="px-4 py-2.5 font-medium text-[#f1f4f7] break-all">{{ token.name }}</td>
+        <tbody class="divide-y divide-[var(--gallery-border)]">
+          <tr v-for="token in tokens" :key="token.id" class="hover:bg-[var(--gallery-elevated)]/40">
+            <td class="px-4 py-2.5 font-medium text-[var(--ui-text-highlighted)] break-all">{{ token.name }}</td>
             <td class="px-4 py-2.5">
               <div class="flex flex-wrap gap-1">
                 <UBadge
@@ -199,15 +199,15 @@ function scopeVariant(scope: Scope): 'solid' | 'subtle' {
                 />
               </div>
             </td>
-            <td class="px-4 py-2.5 text-[#c9d2dc] break-all">{{ token.created_by ?? '—' }}</td>
-            <td class="px-4 py-2.5 whitespace-nowrap text-[#9aa7b5]"><RelativeTime :at="token.created_at" /></td>
-            <td class="px-4 py-2.5 whitespace-nowrap text-[#9aa7b5]">
+            <td class="px-4 py-2.5 text-[var(--ui-text)] break-all">{{ token.created_by ?? '—' }}</td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-[var(--ui-text-toned)]"><RelativeTime :at="token.created_at" /></td>
+            <td class="px-4 py-2.5 whitespace-nowrap text-[var(--ui-text-toned)]">
               <RelativeTime v-if="token.last_used_at" :at="token.last_used_at" />
-              <span v-else class="text-[#7d8a99]">Never</span>
+              <span v-else class="text-[var(--ui-text-dimmed)]">Never</span>
             </td>
-            <td class="px-4 py-2.5 whitespace-nowrap text-[#9aa7b5]">
+            <td class="px-4 py-2.5 whitespace-nowrap text-[var(--ui-text-toned)]">
               <RelativeTime v-if="token.expires_at" :at="token.expires_at" />
-              <span v-else class="text-[#7d8a99]">Never</span>
+              <span v-else class="text-[var(--ui-text-dimmed)]">Never</span>
             </td>
             <td class="px-4 py-2.5 text-right">
               <UButton
@@ -232,9 +232,9 @@ function scopeVariant(scope: Scope): 'solid' | 'subtle' {
     >
       <template #body>
         <div v-if="created" class="flex flex-col gap-4">
-          <p class="text-sm text-[#c9d2dc]">Copy the token and store it where your tools can read it.</p>
+          <p class="text-sm text-[var(--ui-text)]">Copy the token and store it where your tools can read it.</p>
           <div class="flex items-center gap-2">
-            <code class="min-w-0 flex-1 break-all rounded-md border border-[#2c3b4f] bg-[#0f1722] px-3 py-2 font-mono text-sm text-[#f1f4f7]">{{ created.token }}</code>
+            <code class="min-w-0 flex-1 break-all rounded-md border border-[var(--gallery-border-strong)] bg-[var(--gallery-chrome)] px-3 py-2 font-mono text-sm text-[var(--ui-text-highlighted)]">{{ created.token }}</code>
             <UButton label="Copy" icon="i-lucide-copy" variant="outline" color="neutral" @click="copyToken" />
           </div>
           <p class="flex items-center gap-2 text-sm font-medium text-[var(--ui-text-highlighted)]">
@@ -249,18 +249,18 @@ function scopeVariant(scope: Scope): 'solid' | 'subtle' {
           </UFormField>
 
           <label class="flex flex-col gap-1.5">
-            <span class="text-sm font-medium text-[#e8ecf0]">Scopes</span>
+            <span class="text-sm font-medium text-[var(--color-gallery-100)]">Scopes</span>
             <select
               v-model="scopes"
               name="scopes"
               multiple
               size="3"
-              class="rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 py-2 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none"
+              class="rounded-md border border-[var(--gallery-border-strong)] bg-[var(--gallery-wall)] px-3 py-2 text-sm text-[var(--ui-text-highlighted)] focus:border-[var(--ui-warning)] focus:outline-none"
             >
               <option v-for="scope in availableScopes" :key="scope" :value="scope">{{ scope }}</option>
             </select>
-            <span class="text-xs text-[#8c9aa9]">Hold Ctrl or Cmd to choose more than one.</span>
-            <span v-if="scopeError" class="text-sm text-[#f06b6b]">{{ scopeError }}</span>
+            <span class="text-xs text-[var(--ui-text-muted)]">Hold Ctrl or Cmd to choose more than one.</span>
+            <span v-if="scopeError" class="text-sm text-[var(--ui-error)]">{{ scopeError }}</span>
           </label>
 
           <UFormField
