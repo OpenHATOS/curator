@@ -3,7 +3,7 @@
 use std::{io::Write, time::Duration};
 
 use chrono::{DateTime, TimeZone, Utc};
-use curator_core::name::index_path;
+use curator_core::{api::RepoKind, name::index_path};
 use curator_server::{
     curation::{
         ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams,
@@ -12,11 +12,12 @@ use curator_server::{
         sync::{self, SyncOutcome},
         waivers::{self, NewWaiver, WaiverError},
     },
-    repos::model::{RepoRow, get_repo},
+    repos::model::{self, RepoRow, get_repo},
     testing,
 };
 use reqwest::StatusCode;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -1134,4 +1135,525 @@ async fn clock_seam_moves_immature_verdict_past_min_age(pool: PgPool) {
         !aged.is_blocked(),
         "three days later it is past the minimum age: {aged:?}"
     );
+}
+
+// Enforcement on download and index
+
+/// Sets exactly the rules in `enabled` to enforce and disables the rest, so a
+/// test sees only the rules it is about.
+async fn enable_only(pool: &PgPool, enabled: &[RuleId]) {
+    for rule in RuleId::ALL {
+        let config = RuleConfig {
+            rule,
+            enabled: enabled.contains(&rule),
+            mode: Mode::Enforce,
+            params: json!({}),
+        };
+        settings::save(pool, &config).await.expect("save rule");
+    }
+}
+
+/// Serves `serde` from the mock upstream: one index line per version, each with
+/// the checksum of the `.crate` that is served for it.
+async fn mount_serde_upstream(upstream: &MockServer, versions: &[&str]) {
+    Mock::given(method("GET"))
+        .and(path("/config.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "dl": format!("{}/dl", upstream.uri()),
+        })))
+        .mount(upstream)
+        .await;
+    let mut lines = Vec::new();
+    for vers in versions {
+        let bytes = testing::crate_bytes("serde", vers);
+        lines.push(
+            json!({
+                "name": "serde",
+                "vers": vers,
+                "deps": [],
+                "cksum": hex::encode(Sha256::digest(&bytes)),
+                "features": {},
+                "yanked": false,
+            })
+            .to_string(),
+        );
+        Mock::given(method("GET"))
+            .and(path(format!("/dl/serde/{vers}/download")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+            .mount(upstream)
+            .await;
+    }
+    let body = format!("{}\n", lines.join("\n"));
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path("serde"))))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(upstream)
+        .await;
+}
+
+/// Downloads `serde` `vers` through `repo`, with the admin token.
+async fn get_crate(app: &testing::TestApp, repo: &str, vers: &str) -> reqwest::Response {
+    reqwest::Client::new()
+        .get(format!(
+            "{}/r/{repo}/api/v1/crates/serde/{vers}/download",
+            app.base
+        ))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("download request")
+}
+
+/// The raw index file of `serde` through `repo`. Asserts a 200.
+async fn index_text(app: &testing::TestApp, repo: &str) -> String {
+    let (status, text) = testing::get_index(app, repo, "serde", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    text
+}
+
+/// The `(version, yanked)` pairs of the served index of `serde` through `repo`.
+async fn served_yanked(app: &testing::TestApp, repo: &str) -> Vec<(String, bool)> {
+    index_text(app, repo)
+        .await
+        .lines()
+        .map(|line| {
+            let value: serde_json::Value = serde_json::from_str(line).expect("index JSON");
+            (
+                value["vers"].as_str().expect("vers").to_owned(),
+                value["yanked"].as_bool().expect("yanked"),
+            )
+        })
+        .collect()
+}
+
+/// The `ETag` of the served index of `serde` through `repo`.
+async fn index_etag(app: &testing::TestApp, repo: &str) -> String {
+    let response = reqwest::Client::new()
+        .get(format!("{}/r/{repo}/index/se/rd/serde", app.base))
+        .bearer_auth(&app.admin_token)
+        .send()
+        .await
+        .expect("index request");
+    response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .expect("ETag header")
+        .to_str()
+        .expect("ascii ETag")
+        .to_owned()
+}
+
+/// The stored blob digest of `serde` `version`, when one was fetched.
+async fn stored_blob(pool: &PgPool, version: &str) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT cv.blob_sha256 FROM crate_versions cv JOIN crates c ON c.id = cv.crate_id \
+         WHERE c.name_lower = 'serde' AND cv.version = $1",
+    )
+    .bind(version)
+    .fetch_one(pool)
+    .await
+    .expect("read blob digest")
+}
+
+/// A waiver for every rule of `serde` in the `crates-io` repo.
+async fn waive_serde(pool: &PgPool) {
+    let repo = crates_io(pool).await;
+    waivers::create(
+        pool,
+        NewWaiver {
+            repo_id: repo.id,
+            crate_name_lower: "serde".into(),
+            version_req: None,
+            rule: None,
+            reason: "vetted by the team".into(),
+            expires_at: None,
+        },
+        "alice",
+    )
+    .await
+    .expect("create waiver");
+}
+
+#[sqlx::test]
+async fn blocked_download_returns_403_with_reason_and_header(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+
+    let response = get_crate(&app, "crates-io", "1.0.0").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response.headers()["x-curator-policy"]
+            .to_str()
+            .expect("ascii header"),
+        "vulnerable"
+    );
+    let body = response.text().await.expect("body");
+    assert!(
+        body.contains("blocked: vulnerable (RUSTSEC-2099-0001)"),
+        "{body}"
+    );
+    assert!(stored_blob(&app.pool, "1.0.0").await.is_none());
+
+    let fixed = get_crate(&app, "crates-io", "1.0.1").await;
+    assert_eq!(fixed.status(), StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn blocked_version_is_yanked_in_index_but_still_listed(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+
+    assert_eq!(
+        served_yanked(&app, "crates-io").await,
+        [("1.0.0".to_owned(), true), ("1.0.1".to_owned(), false)],
+    );
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT cv.index_line->>'yanked' FROM crate_versions cv JOIN crates c ON c.id = cv.crate_id \
+         WHERE c.name_lower = 'serde' AND cv.version = '1.0.0'",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .expect("read stored line");
+    assert_eq!(
+        stored.as_deref(),
+        Some("false"),
+        "the stored line is never rewritten"
+    );
+}
+
+#[sqlx::test]
+async fn cached_blob_is_still_blocked(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    assert_eq!(
+        get_crate(&app, "crates-io", "1.0.0").await.status(),
+        StatusCode::OK
+    );
+    assert!(stored_blob(&app.pool, "1.0.0").await.is_some());
+
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+    assert_eq!(
+        get_crate(&app, "crates-io", "1.0.0").await.status(),
+        StatusCode::FORBIDDEN,
+        "the blob is on disk, but the policy still refuses it"
+    );
+}
+
+#[sqlx::test]
+async fn all_versions_blocked_crate_still_has_index_with_all_yanked(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0002",
+        "serde",
+        "vulnerability",
+        &[">=2.0.0"],
+    )
+    .await;
+
+    assert_eq!(
+        served_yanked(&app, "crates-io").await,
+        [("1.0.0".to_owned(), true), ("1.0.1".to_owned(), true)],
+    );
+    for vers in ["1.0.0", "1.0.1"] {
+        assert_eq!(
+            get_crate(&app, "crates-io", vers).await.status(),
+            StatusCode::FORBIDDEN,
+            "{vers}"
+        );
+        assert!(
+            stored_blob(&app.pool, vers).await.is_none(),
+            "{vers} was fetched"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn waiver_unblocks_download_and_index(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+    assert_eq!(
+        get_crate(&app, "crates-io", "1.0.0").await.status(),
+        StatusCode::FORBIDDEN
+    );
+
+    waive_serde(&app.pool).await;
+
+    assert_eq!(
+        get_crate(&app, "crates-io", "1.0.0").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        served_yanked(&app, "crates-io").await,
+        [("1.0.0".to_owned(), false), ("1.0.1".to_owned(), false)],
+    );
+}
+
+#[sqlx::test]
+async fn dry_run_rule_changes_nothing_on_the_wire(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+
+    enable_only(&app.pool, &[]).await;
+    let without_rules = index_text(&app, "crates-io").await;
+    settings::save(
+        &app.pool,
+        &RuleConfig {
+            rule: RuleId::Vulnerable,
+            enabled: true,
+            mode: Mode::DryRun,
+            params: json!({}),
+        },
+    )
+    .await
+    .expect("save dry run");
+
+    assert_eq!(index_text(&app, "crates-io").await, without_rules);
+    assert_eq!(
+        get_crate(&app, "crates-io", "1.0.0").await.status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test]
+async fn immature_version_blocked_then_allowed_after_clock_moves_past_two_days(pool: PgPool) {
+    let start = Utc::now();
+    let app = testing::spawn_with_clock(pool, start).await;
+    enable_only(&app.pool, &[RuleId::Immature]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0"]).await;
+
+    let young = get_crate(&app, "crates-io", "1.0.0").await;
+    assert_eq!(young.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        young.headers()["x-curator-policy"]
+            .to_str()
+            .expect("ascii header"),
+        "immature"
+    );
+
+    app.set_clock(start + chrono::Duration::days(3));
+    assert_eq!(
+        get_crate(&app, "crates-io", "1.0.0").await.status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test]
+async fn virtual_repo_enforces_through_remote_owner(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+    let upstream_repo = crates_io(&app.pool).await;
+    let virtual_repo = model::create_repo(&app.pool, "all", RepoKind::Virtual, json!({}))
+        .await
+        .expect("virtual repo");
+    model::set_members(&app.pool, virtual_repo.id, &[upstream_repo.id])
+        .await
+        .expect("set members");
+
+    let response = get_crate(&app, "all", "1.0.0").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response.headers()["x-curator-policy"]
+            .to_str()
+            .expect("ascii header"),
+        "vulnerable"
+    );
+    assert_eq!(
+        served_yanked(&app, "all").await,
+        [("1.0.0".to_owned(), true), ("1.0.1".to_owned(), false)],
+    );
+}
+
+#[sqlx::test]
+async fn virtual_repo_with_local_owner_is_not_gated(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    let private = get_repo(&app.pool, "private")
+        .await
+        .expect("repo query")
+        .expect("private exists");
+    let published =
+        testing::publish(&app, "private", "serde", "1.0.0", "[]", &app.admin_token).await;
+    assert_eq!(published.status(), StatusCode::OK);
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=2.0.0"],
+    )
+    .await;
+    let upstream_repo = crates_io(&app.pool).await;
+    let virtual_repo = model::create_repo(&app.pool, "all", RepoKind::Virtual, json!({}))
+        .await
+        .expect("virtual repo");
+    model::set_members(&app.pool, virtual_repo.id, &[private.id, upstream_repo.id])
+        .await
+        .expect("set members");
+
+    assert_eq!(
+        get_crate(&app, "all", "1.0.0").await.status(),
+        StatusCode::OK,
+        "local repos are never gated"
+    );
+    assert_eq!(
+        served_yanked(&app, "all").await,
+        [("1.0.0".to_owned(), false)],
+    );
+}
+
+#[sqlx::test]
+async fn index_etag_changes_when_a_waiver_is_added(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    mount_serde_upstream(&app.upstream, &["1.0.0", "1.0.1"]).await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0001",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+    let blocked = index_etag(&app, "crates-io").await;
+
+    waive_serde(&app.pool).await;
+
+    assert_ne!(index_etag(&app, "crates-io").await, blocked);
+}
+
+#[sqlx::test]
+async fn cold_download_with_failed_upstream_index_returns_503(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path("serde"))))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&app.upstream)
+        .await;
+
+    assert_eq!(
+        get_crate(&app, "crates-io", "1.0.0").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[sqlx::test]
+async fn waiver_applies_to_crate_spelled_differently_in_request(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    enable_only(&app.pool, &[RuleId::Vulnerable]).await;
+    let repo = crates_io(&app.pool).await;
+    insert_crate(
+        &app.pool,
+        repo.id,
+        "serde_yaml",
+        app.state.clock.now(),
+        &[Cached {
+            version: "0.9.34",
+            yanked: false,
+            age_days: Some(400),
+        }],
+    )
+    .await;
+    insert_advisory(
+        &app.pool,
+        "RUSTSEC-2099-0003",
+        "serde_yaml",
+        "vulnerability",
+        &[">=1.0.0"],
+    )
+    .await;
+
+    let blocked = engine::evaluate_crate(&app.state, &repo, "serde-yaml")
+        .await
+        .expect("evaluate");
+    engine::record_changes(&app.state, &repo, "serde-yaml", &blocked)
+        .await
+        .expect("record");
+    let targets: Vec<String> = sqlx::query_scalar(
+        "SELECT target FROM audit_log WHERE action = 'curation.block' ORDER BY target",
+    )
+    .fetch_all(&app.pool)
+    .await
+    .expect("read audit targets");
+    assert_eq!(
+        targets,
+        ["serde_yaml@0.9.34"],
+        "audit uses the stored spelling"
+    );
+
+    waivers::create(
+        &app.pool,
+        NewWaiver {
+            repo_id: repo.id,
+            crate_name_lower: "serde_yaml".into(),
+            version_req: None,
+            rule: Some(RuleId::Vulnerable),
+            reason: "vetted by the team".into(),
+            expires_at: None,
+        },
+        "alice",
+    )
+    .await
+    .expect("create waiver");
+    let verdict = engine::evaluate(&app.state, &repo, "serde-yaml", "0.9.34")
+        .await
+        .expect("evaluate")
+        .expect("0.9.34 is cached");
+    assert!(!verdict.is_blocked(), "{verdict:?}");
+    assert_eq!(verdict.waived.len(), 1, "{verdict:?}");
 }

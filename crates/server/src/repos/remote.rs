@@ -1,10 +1,15 @@
 //! Remote (pull-through cache) repos: revalidate crate indexes and fetch
 //! `.crate` files from the upstream registry, storing what was fetched.
 
-use anyhow::Result;
+use std::collections::HashSet;
+
+use anyhow::{Result, anyhow};
 use chrono::{DateTime, TimeDelta, Utc};
 use curator_core::{
-    api::RemoteSettings, index::parse_index_file, name::CrateName, publish::version_key,
+    api::RemoteSettings,
+    index::{parse_index_file, set_yanked},
+    name::CrateName,
+    publish::version_key,
 };
 use serde_json::Value;
 use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
@@ -18,7 +23,7 @@ use super::{
 use crate::{
     audit,
     blob::{self, BlobError},
-    curation::dates,
+    curation::{dates, engine},
     state::AppState,
 };
 
@@ -65,7 +70,40 @@ struct VersionRow {
     blob_sha256: Option<String>,
 }
 
-/// Index lines for one crate, from the cache or refreshed from upstream.
+/// Index lines for one crate, with the curation policy applied. A version the
+/// policy blocks stays listed, with `"yanked": true`. The stored lines are not
+/// changed. The verdicts are evaluated after the upstream answer is in, and
+/// recorded in the decision log.
+///
+/// # Errors
+///
+/// Returns an error if a database query fails or the policy cannot be
+/// evaluated or recorded. Upstream failures are answered from the cache or as
+/// `Unavailable`, not returned as errors.
+pub async fn index(state: &AppState, repo: &RepoRow, name_lower: &str) -> Result<IndexAnswer> {
+    let mut answer = index_unfiltered(state, repo, name_lower).await?;
+    if let IndexAnswer::Found { lines, .. } = &mut answer {
+        let verdicts = engine::evaluate_crate(state, repo, name_lower).await?;
+        engine::record_changes(state, repo, name_lower, &verdicts).await?;
+        let blocked: HashSet<&str> = verdicts
+            .iter()
+            .filter(|(_, verdict)| verdict.is_blocked())
+            .map(|(version, _)| version.as_str())
+            .collect();
+        for entry in lines.iter_mut() {
+            if entry["vers"]
+                .as_str()
+                .is_some_and(|vers| blocked.contains(vers))
+            {
+                set_yanked(entry, true);
+            }
+        }
+    }
+    Ok(answer)
+}
+
+/// Index lines for one crate, from the cache or refreshed from upstream, with
+/// no curation policy applied.
 ///
 /// Fresh cache entries are served without contacting the upstream. Otherwise
 /// the upstream is asked, with a conditional request when validators are
@@ -75,7 +113,11 @@ struct VersionRow {
 ///
 /// Returns an error if a database query fails. Upstream failures are answered
 /// from the cache or as `Unavailable`, not returned as errors.
-pub async fn index(state: &AppState, repo: &RepoRow, name_lower: &str) -> Result<IndexAnswer> {
+async fn index_unfiltered(
+    state: &AppState,
+    repo: &RepoRow,
+    name_lower: &str,
+) -> Result<IndexAnswer> {
     let settings = repo.remote_settings();
     let Ok(index_url) = Url::parse(&settings.upstream_index_url) else {
         return Ok(IndexAnswer::Unavailable(
@@ -488,13 +530,14 @@ async fn record_error(
     Ok(())
 }
 
-/// Resolves a download to a stored blob. A cached blob is served as is. A
-/// missing one is fetched from the upstream, checked against `cksum`, stored,
-/// and then served.
+/// Resolves a download to a stored blob. The curation policy is checked first,
+/// also for a cached blob: a blocked version gets `Blocked` and nothing is
+/// fetched. An allowed cached blob is served as is. A missing one is fetched
+/// from the upstream, checked against `cksum`, stored, and then served.
 ///
 /// # Errors
 ///
-/// Returns an error if a database query or local storage fails.
+/// Returns an error if a database query, local storage or the policy fails.
 pub async fn download(
     state: &AppState,
     repo: &RepoRow,
@@ -506,9 +549,9 @@ pub async fn download(
     };
     let key = version_key(&version);
     if let Some(row) = find_version(&state.pool, repo.id, name_lower, &key).await?
-        && let Some(served) = serve_stored(state, &row).await?
+        && let Some(answer) = answer_cached(state, repo, name_lower, &row).await?
     {
-        return Ok(served);
+        return Ok(answer);
     }
     state
         .singleflight
@@ -519,7 +562,7 @@ pub async fn download(
         .await
 }
 
-/// The part of [`download`] that runs under the single-flight lock. The blob
+/// The part of [`download`] that runs under the single-flight lock. The version
 /// is checked again, because a request that held the lock may have stored it.
 async fn download_locked(
     state: &AppState,
@@ -531,7 +574,7 @@ async fn download_locked(
         row
     } else {
         // Not cached yet: fill the cache from the index, then look again.
-        match index(state, repo, name_lower).await? {
+        match index_unfiltered(state, repo, name_lower).await? {
             IndexAnswer::Found { .. } => {}
             IndexAnswer::NotFound => return Ok(Download::NotFound),
             IndexAnswer::Unavailable(message) => return Ok(Download::Unavailable(message)),
@@ -541,10 +584,51 @@ async fn download_locked(
             None => return Ok(Download::NotFound),
         }
     };
-    if let Some(served) = serve_stored(state, &row).await? {
-        return Ok(served);
+    if let Some(answer) = answer_cached(state, repo, name_lower, &row).await? {
+        return Ok(answer);
     }
     fetch_blob(state, repo, &row).await
+}
+
+/// The answer for a version that is already cached: `Blocked` when the policy
+/// refuses it, its stored blob when the policy allows it and the blob is on
+/// disk, and `None` when the blob still has to be fetched.
+async fn answer_cached(
+    state: &AppState,
+    repo: &RepoRow,
+    name_lower: &str,
+    row: &VersionRow,
+) -> Result<Option<Download>> {
+    if let Some(blocked) = policy_block(state, repo, name_lower, &row.version).await? {
+        return Ok(Some(blocked));
+    }
+    serve_stored(state, row).await
+}
+
+/// `Some(Blocked)` when the policy blocks `version`, `None` when it allows it.
+/// The verdict is then recorded in the decision log.
+///
+/// # Errors
+///
+/// Returns an error when the policy cannot be evaluated or recorded, or when
+/// the version is missing from the policy. Nothing is allowed by default.
+async fn policy_block(
+    state: &AppState,
+    repo: &RepoRow,
+    name_lower: &str,
+    version: &str,
+) -> Result<Option<Download>> {
+    let verdict = engine::evaluate(state, repo, name_lower, version)
+        .await?
+        .ok_or_else(|| anyhow!("{name_lower} {version} is cached but unknown to the policy"))?;
+    engine::record_changes(
+        state,
+        repo,
+        name_lower,
+        &[(version.to_owned(), verdict.clone())],
+    )
+    .await?;
+    Ok(verdict.is_blocked().then_some(Download::Blocked(verdict)))
 }
 
 /// Serves the stored blob of a version, when one is recorded and present.

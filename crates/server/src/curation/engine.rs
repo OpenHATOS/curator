@@ -27,6 +27,7 @@ struct VersionRow {
     published_at: Option<DateTime<Utc>>,
     first_seen_at: DateTime<Utc>,
     crate_name: String,
+    crate_name_lower: String,
 }
 
 /// One advisory as stored.
@@ -71,7 +72,8 @@ pub async fn evaluate_crate(
     let rows: Vec<VersionRow> = sqlx::query_as(
         "SELECT cv.version, cv.version_key, \
                 COALESCE(cv.yank_override, cv.upstream_yanked) AS yanked, \
-                cv.published_at, cv.first_seen_at, c.name AS crate_name \
+                cv.published_at, cv.first_seen_at, c.name AS crate_name, \
+                c.name_lower AS crate_name_lower \
          FROM crate_versions cv JOIN crates c ON c.id = cv.crate_id \
          WHERE c.repo_id = $1 AND c.normalized_name = $2 \
          ORDER BY cv.id",
@@ -80,7 +82,12 @@ pub async fn evaluate_crate(
     .bind(&normalized)
     .fetch_all(&state.pool)
     .await?;
-    let Some(crate_name) = rows.first().map(|row| row.crate_name.clone()) else {
+    // Waivers and the audit log use the spelling the crate was stored under,
+    // not the spelling of this request.
+    let Some((crate_name, crate_name_lower)) = rows
+        .first()
+        .map(|row| (row.crate_name.clone(), row.crate_name_lower.clone()))
+    else {
         return Ok(Vec::new());
     };
 
@@ -114,7 +121,7 @@ pub async fn evaluate_crate(
         advisories,
         now,
     };
-    let active = waivers::active_for(&state.pool, repo.id, name_lower, now).await?;
+    let active = waivers::active_for(&state.pool, repo.id, &crate_name_lower, now).await?;
 
     Ok(rows
         .iter()
@@ -170,8 +177,9 @@ pub async fn record_changes(
     let mut tx = state.pool.begin().await?;
     // Locking the crate's version rows serialises concurrent writers, so the
     // blocked-state check below cannot race another request into a duplicate audit row.
-    let version_rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT cv.id, cv.version FROM crate_versions cv JOIN crates c ON c.id = cv.crate_id \
+    let version_rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT cv.id, cv.version, c.name_lower FROM crate_versions cv \
+         JOIN crates c ON c.id = cv.crate_id \
          WHERE c.repo_id = $1 AND c.normalized_name = $2 \
          ORDER BY cv.id FOR UPDATE OF cv",
     )
@@ -179,9 +187,13 @@ pub async fn record_changes(
     .bind(&normalized)
     .fetch_all(&mut *tx)
     .await?;
+    // One crate owns all of these rows, so its stored spelling is shared.
+    let stored_name = version_rows
+        .first()
+        .map_or_else(|| name_lower.to_owned(), |(_, _, stored)| stored.clone());
     let version_ids: HashMap<String, i64> = version_rows
         .into_iter()
-        .map(|(id, version)| (version, id))
+        .map(|(id, version, _)| (version, id))
         .collect();
     let targets: Vec<i64> = verdicts
         .iter()
@@ -220,7 +232,7 @@ pub async fn record_changes(
                 &mut *tx,
                 "curator",
                 action,
-                &format!("{name_lower}@{version}"),
+                &format!("{stored_name}@{version}"),
                 json!({ "repo": repo.name, "blocked_rules": blocked_rules }),
             )
             .await?;

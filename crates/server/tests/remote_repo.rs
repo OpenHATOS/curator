@@ -8,6 +8,7 @@ use curator_core::{api::RepoKind, scope::Scope};
 use curator_server::{
     auth::tokens,
     config::Config,
+    curation::{RuleId, settings},
     repos::{
         IndexAnswer,
         model::{RepoRow, create_repo},
@@ -104,6 +105,19 @@ async fn create_mirror(pool: &PgPool, settings: Value) {
     create_repo(pool, REPO, RepoKind::Remote, settings)
         .await
         .expect("remote repo");
+    disable_fixture_blocking_rules(pool).await;
+}
+
+/// Turns off `immature` and `single_version`. Every fixture here is a fresh,
+/// single-version crate, so both would block it and hide what these tests
+/// check. The curation tests cover those rules.
+async fn disable_fixture_blocking_rules(pool: &PgPool) {
+    for mut config in settings::load_all(pool).await.expect("load rules") {
+        if matches!(config.rule, RuleId::Immature | RuleId::SingleVersion) {
+            config.enabled = false;
+            settings::save(pool, &config).await.expect("save rule");
+        }
+    }
 }
 
 async fn get_download(app: &TestApp, name: &str, vers: &str, token: &str) -> reqwest::Response {

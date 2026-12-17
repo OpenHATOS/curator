@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use curator_core::{api::RepoKind, precedence::MemberState};
 use serde_json::Value;
 
-use crate::state::AppState;
+use crate::{curation::Verdict, state::AppState};
 use model::RepoRow;
 
 /// What a repo knows about one crate's sparse index file.
@@ -34,6 +34,8 @@ pub enum Download {
     Blob { sha256: String },
     /// The repo has no such version.
     NotFound,
+    /// The curation policy blocks this version. Nothing is served or fetched.
+    Blocked(Verdict),
     /// The upstream sent bytes that fail their checksum. Nothing was stored.
     BadGateway(String),
     /// The repo could not answer, with a reason for the client.

@@ -4,6 +4,7 @@ use curator_core::{api::RepoKind, name::index_path, scope::Scope};
 use curator_server::{
     auth::tokens,
     config::Config,
+    curation::{RuleId, settings},
     repos::{
         local,
         model::{self, RepoRow, get_repo},
@@ -95,6 +96,18 @@ async fn repo(pool: &PgPool, name: &str) -> RepoRow {
         .await
         .expect("repo query")
         .expect("repo exists")
+}
+
+/// Turns off `immature` and `single_version`. Every fixture here is a fresh,
+/// single-version crate, so both would block it and hide what these tests
+/// check. The curation tests cover those rules.
+async fn disable_fixture_blocking_rules(pool: &PgPool) {
+    for mut config in settings::load_all(pool).await.expect("load rules") {
+        if matches!(config.rule, RuleId::Immature | RuleId::SingleVersion) {
+            config.enabled = false;
+            settings::save(pool, &config).await.expect("save rule");
+        }
+    }
 }
 
 /// Sets the precedence order of the bootstrap `rust` virtual repo.
@@ -201,6 +214,7 @@ async fn falls_through_to_remote(pool: PgPool) {
         .await;
     let app = spawn(pool.clone()).await;
     point_crates_io(&pool, &upstream, 300).await;
+    disable_fixture_blocking_rules(&pool).await;
 
     let (status, index) = virtual_index(&app, "serde").await;
     assert_eq!(status, StatusCode::OK, "{index}");

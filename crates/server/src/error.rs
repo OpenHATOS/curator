@@ -5,7 +5,7 @@ use axum::{
     Json,
     body::{Body, to_bytes},
     extract::Request,
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderName, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -27,6 +27,12 @@ pub enum AppError {
     Forbidden,
     /// A 403 whose detail says why.
     ForbiddenWith(String),
+    /// A 403 from the curation policy. `rules` names the blocking rules and is
+    /// sent in the `X-Curator-Policy` header.
+    PolicyBlocked {
+        detail: String,
+        rules: Vec<&'static str>,
+    },
     MethodNotAllowed(String),
     Conflict(String),
     PayloadTooLarge,
@@ -41,7 +47,9 @@ impl AppError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized | Self::UnauthorizedCargo { .. } => StatusCode::UNAUTHORIZED,
-            Self::Forbidden | Self::ForbiddenWith(_) => StatusCode::FORBIDDEN,
+            Self::Forbidden | Self::ForbiddenWith(_) | Self::PolicyBlocked { .. } => {
+                StatusCode::FORBIDDEN
+            }
             Self::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -59,7 +67,8 @@ impl AppError {
             | Self::MethodNotAllowed(m)
             | Self::BadGateway(m)
             | Self::Unavailable(m)
-            | Self::ForbiddenWith(m) => m.clone(),
+            | Self::ForbiddenWith(m)
+            | Self::PolicyBlocked { detail: m, .. } => m.clone(),
             Self::Unauthorized | Self::UnauthorizedCargo { .. } => "unauthorized".into(),
             Self::Forbidden => "forbidden".into(),
             Self::PayloadTooLarge => "crate file exceeds the publish size limit".into(),
@@ -90,12 +99,21 @@ impl IntoResponse for AppError {
             }
             _ => None,
         };
+        let policy_rules = match &self {
+            Self::PolicyBlocked { rules, .. } => HeaderValue::from_str(&rules.join(",")).ok(),
+            _ => None,
+        };
         let body = json!({ "errors": [{ "detail": self.detail() }] });
         let mut response = (self.status(), Json(body)).into_response();
         if let Some(value) = www_authenticate {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, value);
+        }
+        if let Some(value) = policy_rules {
+            response
+                .headers_mut()
+                .insert(HeaderName::from_static("x-curator-policy"), value);
         }
         response
     }

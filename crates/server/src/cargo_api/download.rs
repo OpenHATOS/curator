@@ -64,6 +64,14 @@ pub async fn download(
                 .into_response())
         }
         Download::NotFound => Err(AppError::NotFound("version not found".into())),
+        Download::Blocked(verdict) => Err(AppError::PolicyBlocked {
+            detail: verdict.detail(name.as_str(), &version),
+            rules: verdict
+                .blocked
+                .iter()
+                .map(|reason| reason.rule.as_str())
+                .collect(),
+        }),
         Download::BadGateway(message) => Err(AppError::BadGateway(message)),
         Download::Unavailable(message) => Err(AppError::Unavailable(message)),
     }
