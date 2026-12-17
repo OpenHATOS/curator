@@ -306,10 +306,10 @@ default `enabled = false`.
     facts once per crate; index serving uses it. Single-version evaluation
     for downloads calls the same code.
 14. **Index rewriting is serve-time only.** Stored `index_line` is unchanged.
-    The index response ETag must change when policy state changes, so it
-    includes a policy epoch (a counter bumped on rule change, waiver change,
-    advisory sync that changed data); clients then see new yank state at
-    their next `cargo update`.
+    The index ETag is the SHA-256 of the response body, so it changes whenever
+    a policy, rule, waiver or advisory change alters a yank flag; no policy
+    epoch is needed. Clients see the new yank state at their next
+    `cargo update`.
 15. **`version_deps` backfill** is an idempotent startup task that runs
     after migrations, not part of the SQL migration.
 16. **Audit volume.** `audit_log` gets one row when a version's verdict
