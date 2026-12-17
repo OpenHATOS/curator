@@ -4,6 +4,7 @@
 
 pub mod advisory;
 pub mod dates;
+pub mod rules;
 pub mod settings;
 pub mod sync;
 
