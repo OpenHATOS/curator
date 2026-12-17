@@ -120,6 +120,19 @@ async fn shutdown_signal() {
     tracing::info!("shutting down");
 }
 
+/// Fills dependency edges for cached versions stored before the graph existed.
+/// It runs in the background so the server starts without waiting for it.
+fn spawn_graph_backfill(pool: sqlx::PgPool) {
+    tokio::spawn(async move {
+        match curation::graph::backfill(&pool).await {
+            Ok(versions) => tracing::info!(versions, "dependency graph backfill finished"),
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "dependency graph backfill failed");
+            }
+        }
+    });
+}
+
 /// Run the HTTP server until it stops. A Ctrl-C or SIGTERM stops it gracefully:
 /// in-flight requests finish and the function returns Ok.
 ///
@@ -130,6 +143,7 @@ async fn shutdown_signal() {
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let pool = db::connect_and_migrate(&config.database_url).await?;
     bootstrap::run(&pool, &config).await?;
+    spawn_graph_backfill(pool.clone());
     let listen_addr = config.listen_addr;
     let state = AppState::new(pool, config)?;
     curation::sync::spawn_loop(state.clone());

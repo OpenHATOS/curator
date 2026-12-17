@@ -111,4 +111,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(curation::list_advisories))
         .routes(routes!(curation::advisory_status))
         .routes(routes!(curation::sync_advisories))
+        .routes(routes!(curation::dependents))
+        .routes(routes!(curation::dependencies))
+        .routes(routes!(curation::impact))
 }

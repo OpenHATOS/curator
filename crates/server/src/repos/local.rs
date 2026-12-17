@@ -18,7 +18,7 @@ use super::{
     Download, IndexAnswer, member_index, member_state,
     model::{self, RepoRow},
 };
-use crate::{audit, blob, error::AppError, state::AppState};
+use crate::{audit, blob, curation::graph, error::AppError, state::AppState};
 
 /// Dependency kinds cargo may send in publish metadata.
 const DEP_KINDS: [&str; 3] = ["normal", "dev", "build"];
@@ -119,9 +119,12 @@ pub async fn publish(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    if inserted.is_none() {
+    let Some(version_id) = inserted else {
         return Err(duplicate_version(&name, &meta.vers));
-    }
+    };
+    graph::write_edges(&mut tx, version_id, &line)
+        .await
+        .map_err(internal)?;
     blob::record(&mut *tx, &stored).await.map_err(internal)?;
     audit::record(
         &mut *tx,

@@ -1,10 +1,10 @@
 mod common;
 
-use curator_core::scope::Scope;
+use curator_core::{api::RepoKind, scope::Scope};
 use curator_server::{
     auth::tokens,
-    curation::{advisory::normalize_crate_name, engine},
-    repos::model::get_repo,
+    curation::{advisory::normalize_crate_name, engine, graph},
+    repos::model::{self, get_repo},
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -1452,4 +1452,158 @@ async fn null_creator_token_unchanged(pool: PgPool) {
         .await
         .expect("repos request");
     assert_eq!(response.status(), StatusCode::OK, "NULL-creator read token");
+}
+
+// Dependency graph routes.
+
+/// One dependency as an index line carries it.
+fn dep(name: &str, req: &str) -> Value {
+    json!({ "name": name, "req": req, "features": [], "optional": false, "kind": "normal" })
+}
+
+/// Writes the edges of an already cached version, as the cache does.
+async fn link(pool: &PgPool, repo: &str, name: &str, vers: &str, deps: Value) {
+    let (version_id,): (i64,) = sqlx::query_as(
+        "SELECT cv.id FROM crate_versions cv \
+         JOIN crates c ON c.id = cv.crate_id \
+         JOIN repositories r ON r.id = c.repo_id \
+         WHERE r.name = $1 AND c.name_lower = $2 AND cv.version = $3",
+    )
+    .bind(repo)
+    .bind(name)
+    .bind(vers)
+    .fetch_one(pool)
+    .await
+    .expect("cached version");
+    let line = json!({ "name": name, "vers": vers, "deps": deps });
+    let mut tx = pool.begin().await.expect("begin");
+    graph::write_edges(&mut tx, version_id, &line)
+        .await
+        .expect("write edges");
+    tx.commit().await.expect("commit");
+}
+
+#[sqlx::test]
+async fn graph_routes_404_for_unknown_repo_crate_or_version(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["1.0.0"]).await;
+    for path in [
+        "/api/v1/admin/repos/crates-io/crates/serde/versions/9.9.9/dependencies",
+        "/api/v1/admin/repos/crates-io/crates/serde/versions/9.9.9/dependents",
+        "/api/v1/admin/repos/crates-io/crates/nosuch/versions/1.0.0/dependencies",
+        "/api/v1/admin/repos/nosuch/crates/serde/versions/1.0.0/dependencies",
+    ] {
+        let (status, body) = get(&app, path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+    }
+}
+
+#[sqlx::test]
+async fn graph_routes_resolve_virtual_repo_to_its_owner(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["1.0.0"]).await;
+    cache_crate(&pool, "crates-io", "app", &["1.0.0"]).await;
+    link(
+        &pool,
+        "crates-io",
+        "app",
+        "1.0.0",
+        json!([dep("serde", "^1.0")]),
+    )
+    .await;
+    let upstream = get_repo(&pool, "crates-io")
+        .await
+        .expect("repo query")
+        .expect("crates-io exists");
+    let virtual_repo = model::create_repo(&pool, "all", RepoKind::Virtual, json!({}))
+        .await
+        .expect("virtual repo");
+    model::set_members(&pool, virtual_repo.id, &[upstream.id])
+        .await
+        .expect("set members");
+
+    let (status, body) = get(
+        &app,
+        "/api/v1/admin/repos/all/crates/app/versions/1.0.0/dependencies",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["crate_name"], "serde", "{body}");
+    assert_eq!(body[0]["resolved_version"], "1.0.0", "{body}");
+    assert_eq!(body[0]["approximate"], true, "{body}");
+
+    let (status, body) = get(
+        &app,
+        "/api/v1/admin/repos/all/crates/serde/versions/1.0.0/dependents",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["crate_name"], "app", "{body}");
+    assert_eq!(body[0]["version"], "1.0.0", "{body}");
+}
+
+#[sqlx::test]
+async fn graph_depth_query_defaults_to_three_and_is_clamped(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    // link00 -> link01 -> ... -> link11
+    for i in 0..12 {
+        let name = format!("link{i:02}");
+        cache_crate(&pool, "crates-io", &name, &["1.0.0"]).await;
+        let deps = if i < 11 {
+            json!([dep(&format!("link{:02}", i + 1), "1")])
+        } else {
+            json!([])
+        };
+        link(&pool, "crates-io", &name, "1.0.0", deps).await;
+    }
+    let base = "/api/v1/admin/repos/crates-io/crates/link00/versions/1.0.0/dependencies";
+
+    let (status, body) = get(&app, base).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body.as_array().map(Vec::len), Some(3), "default depth is 3");
+
+    let (_, body) = get(&app, &format!("{base}?depth=99")).await;
+    let nodes = body.as_array().expect("array");
+    assert_eq!(nodes.len(), 10, "{body}");
+    assert_eq!(
+        nodes.iter().filter_map(|n| n["depth"].as_u64()).max(),
+        Some(10)
+    );
+
+    let (_, body) = get(&app, &format!("{base}?depth=0")).await;
+    assert_eq!(
+        body.as_array().map(Vec::len),
+        Some(1),
+        "depth 0 is raised to 1"
+    );
+}
+
+#[sqlx::test]
+async fn impact_route_lists_affected_versions_or_404s(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["1.0.0"]).await;
+    insert_advisory(
+        &pool,
+        "RUSTSEC-2099-0030",
+        "serde",
+        "vulnerability",
+        &[">=2.0.0"],
+    )
+    .await;
+
+    let (status, body) = get(
+        &app,
+        "/api/v1/admin/curation/advisories/RUSTSEC-2099-0030/impact",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["version"], "1.0.0", "{body}");
+    assert_eq!(body[0]["repo"], "crates-io", "{body}");
+
+    let (status, _) = get(
+        &app,
+        "/api/v1/admin/curation/advisories/RUSTSEC-2099-9999/impact",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

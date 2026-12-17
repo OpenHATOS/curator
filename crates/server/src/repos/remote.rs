@@ -23,7 +23,7 @@ use super::{
 use crate::{
     audit,
     blob::{self, BlobError},
-    curation::{dates, engine},
+    curation::{dates, engine, graph},
     state::AppState,
 };
 
@@ -323,7 +323,9 @@ async fn store_index(
         && let Some(crate_id) = upsert_crate(&mut tx, repo.id, &first.name, name_lower).await?
     {
         for row in valid {
-            upsert_version(&mut tx, crate_id, row, settings.mirror_upstream_yanks).await?;
+            let version_id =
+                upsert_version(&mut tx, crate_id, row, settings.mirror_upstream_yanks).await?;
+            graph::write_edges(&mut tx, version_id, &row.raw).await?;
         }
     }
     record_checked(
@@ -386,19 +388,21 @@ async fn upsert_crate(
 }
 
 /// Inserts a version, or on a repeat updates only `upstream_yanked`, and only
-/// when mirroring is on. Versions gone upstream are never deleted.
+/// when mirroring is on. Versions gone upstream are never deleted. Returns the
+/// version's id, so its dependency edges can be written in the same transaction.
 async fn upsert_version(
     tx: &mut Transaction<'_, Postgres>,
     crate_id: i64,
     row: &Stored,
     mirror_yanks: bool,
-) -> Result<()> {
-    sqlx::query(
+) -> Result<i64> {
+    let version_id = sqlx::query_scalar(
         "INSERT INTO crate_versions \
          (crate_id, version, version_key, index_line, cksum, upstream_yanked) \
          VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (crate_id, version_key) DO UPDATE SET upstream_yanked = \
-         CASE WHEN $7 THEN EXCLUDED.upstream_yanked ELSE crate_versions.upstream_yanked END",
+         CASE WHEN $7 THEN EXCLUDED.upstream_yanked ELSE crate_versions.upstream_yanked END \
+         RETURNING id",
     )
     .bind(crate_id)
     .bind(&row.version)
@@ -407,9 +411,9 @@ async fn upsert_version(
     .bind(&row.cksum)
     .bind(row.yanked)
     .bind(mirror_yanks)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
-    Ok(())
+    Ok(version_id)
 }
 
 /// Serves the cached rows of a crate. `NotFound` when the crate has no row.

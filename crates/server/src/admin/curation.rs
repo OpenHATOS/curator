@@ -36,7 +36,9 @@ use crate::{
     curation::{
         Mode, Reason, RuleConfig, RuleId, Verdict,
         advisory::normalize_crate_name,
-        engine, settings, sync,
+        engine, graph,
+        graph::{DependencyNode, DependentNode, ImpactNode},
+        settings, sync,
         waivers::{self, NewWaiver, Waiver, WaiverError},
     },
     error::AppError,
@@ -706,4 +708,133 @@ pub async fn sync_advisories(
             )))
         }
     }
+}
+
+/// The `depth` query parameter of the graph routes. Missing means the default.
+#[derive(Debug, Deserialize)]
+pub struct DepthParams {
+    depth: Option<u32>,
+}
+
+/// The owning member of a crate for a graph route, and the crate name as the
+/// owner stores it. A virtual repo answers through the member that caches the
+/// crate. `NotFound` when the repo or no member caches it.
+async fn graph_owner(
+    state: &AppState,
+    repo: &str,
+    crate_name: &str,
+) -> Result<(RepoRow, String), AppError> {
+    let repo = repo_by_name(state, repo).await?;
+    let name_lower = crate_name_lower(crate_name)?;
+    owning_member(&state.pool, &repo, &name_lower)
+        .await?
+        .ok_or_else(|| AppError::NotFound("crate not found".into()))
+}
+
+/// `GET /api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependents?depth=`:
+/// cached versions that depend on this one, walking up to `depth` levels
+/// (default 3, clamped to 1 to 10). Requirements are matched against this
+/// version, so the answer is approximate.
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependents",
+    tag = "curation",
+    params(
+        ("name" = String, Path, description = "Repo name. A virtual repo answers through its owning member"),
+        ("crate" = String, Path, description = "Crate name"),
+        ("vers" = String, Path, description = "Version"),
+        ("depth" = Option<u32>, Query, description = "Levels to walk, 1 to 10, default 3"),
+    ),
+    responses(
+        (status = 200, description = "The dependents, shallowest first", body = Vec<DependentNode>),
+        (status = 403, description = "The caller lacks the read scope"),
+        (status = 404, description = "No such repo, crate or cached version"),
+    )
+)]
+pub async fn dependents(
+    State(state): State<AppState>,
+    principal: ReadPrincipal,
+    Path((name, crate_name, vers)): Path<(String, String, String)>,
+    Query(params): Query<DepthParams>,
+) -> Result<Json<Vec<DependentNode>>, AppError> {
+    reader(&principal)?;
+    let (owner, stored) = graph_owner(&state, &name, &crate_name).await?;
+    graph::version_id(&state.pool, owner.id, &stored, &vers)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| AppError::NotFound("version not cached".into()))?;
+    let depth = graph::clamp_depth(params.depth.unwrap_or(graph::DEFAULT_DEPTH));
+    let nodes = graph::dependents(&state.pool, owner.id, &stored, Some(&vers), depth)
+        .await
+        .map_err(internal)?;
+    Ok(Json(nodes))
+}
+
+/// `GET /api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependencies?depth=`:
+/// the dependency tree of this version. Each requirement resolves to the
+/// highest cached non-yanked version it matches, and is `null` when none does.
+/// Depth defaults to 3 and is clamped to 1 to 10. The answer is approximate.
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependencies",
+    tag = "curation",
+    params(
+        ("name" = String, Path, description = "Repo name. A virtual repo answers through its owning member"),
+        ("crate" = String, Path, description = "Crate name"),
+        ("vers" = String, Path, description = "Version"),
+        ("depth" = Option<u32>, Query, description = "Levels to walk, 1 to 10, default 3"),
+    ),
+    responses(
+        (status = 200, description = "The dependency edges, shallowest first", body = Vec<DependencyNode>),
+        (status = 403, description = "The caller lacks the read scope"),
+        (status = 404, description = "No such repo, crate or cached version"),
+    )
+)]
+pub async fn dependencies(
+    State(state): State<AppState>,
+    principal: ReadPrincipal,
+    Path((name, crate_name, vers)): Path<(String, String, String)>,
+    Query(params): Query<DepthParams>,
+) -> Result<Json<Vec<DependencyNode>>, AppError> {
+    reader(&principal)?;
+    let (owner, stored) = graph_owner(&state, &name, &crate_name).await?;
+    graph::version_id(&state.pool, owner.id, &stored, &vers)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| AppError::NotFound("version not cached".into()))?;
+    let depth = graph::clamp_depth(params.depth.unwrap_or(graph::DEFAULT_DEPTH));
+    let nodes = graph::dependencies(&state.pool, owner.id, &stored, &vers, depth)
+        .await
+        .map_err(internal)?;
+    Ok(Json(nodes))
+}
+
+/// `GET /api/v1/admin/curation/advisories/{id}/impact`: every cached remote
+/// version the advisory affects, with the versions that depend on each one
+/// three levels deep. A withdrawn advisory affects nothing.
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/curation/advisories/{id}/impact",
+    tag = "curation",
+    params(("id" = String, Path, description = "Advisory id, such as RUSTSEC-2024-0001")),
+    responses(
+        (status = 200, description = "The affected versions and their dependents", body = Vec<ImpactNode>),
+        (status = 403, description = "The caller lacks the read scope"),
+        (status = 404, description = "No such advisory"),
+    )
+)]
+pub async fn impact(
+    State(state): State<AppState>,
+    principal: ReadPrincipal,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ImpactNode>>, AppError> {
+    reader(&principal)?;
+    if !graph::advisory_exists(&state.pool, &id)
+        .await
+        .map_err(internal)?
+    {
+        return Err(AppError::NotFound(format!("advisory {id:?} not found")));
+    }
+    let nodes = graph::impact(&state.pool, &id).await.map_err(internal)?;
+    Ok(Json(nodes))
 }

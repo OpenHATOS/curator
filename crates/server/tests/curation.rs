@@ -5,12 +5,15 @@ mod common;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
-use curator_core::{api::RepoKind, name::index_path};
+use curator_core::{
+    api::RepoKind,
+    name::{CrateName, index_path},
+};
 use curator_server::{
     curation::{
         ImmatureParams, Mode, RuleConfig, RuleId, StaleParams, VulnerableParams,
         advisory::normalize_crate_name,
-        dates, engine, settings,
+        dates, engine, graph, settings,
         sync::{self, SyncOutcome},
         waivers::{self, NewWaiver, WaiverError},
     },
@@ -18,7 +21,7 @@ use curator_server::{
     testing,
 };
 use reqwest::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use wiremock::{
@@ -1614,4 +1617,578 @@ async fn waiver_applies_to_crate_spelled_differently_in_request(pool: PgPool) {
         .expect("0.9.34 is cached");
     assert!(!verdict.is_blocked(), "{verdict:?}");
     assert_eq!(verdict.waived.len(), 1, "{verdict:?}");
+}
+
+// Dependency graph. Edges are written the way the remote cache and publish
+// write them, so the queries run over the same rows production stores.
+
+/// Inserts a repo called `name` of `kind` and returns its id.
+async fn insert_repo(pool: &PgPool, name: &str, kind: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO repositories (name, kind) VALUES ($1, $2) RETURNING id")
+        .bind(name)
+        .bind(kind)
+        .fetch_one(pool)
+        .await
+        .expect("insert repo")
+}
+
+/// One dependency as an index line carries it.
+fn dep(name: &str, req: &str) -> Value {
+    json!({
+        "name": name,
+        "req": req,
+        "features": [],
+        "optional": false,
+        "default_features": true,
+        "target": null,
+        "kind": "normal",
+        "registry": null,
+    })
+}
+
+/// Caches one version with `deps` in repo `repo_id`, writing its edges in the
+/// same transaction. Returns the version id.
+async fn cache_with_deps(
+    pool: &PgPool,
+    repo_id: i64,
+    name: &str,
+    vers: &str,
+    yanked: bool,
+    deps: Value,
+) -> i64 {
+    let crate_name = CrateName::parse(name).expect("valid crate name");
+    let crate_id: i64 = sqlx::query_scalar(
+        "INSERT INTO crates (repo_id, name, name_lower, normalized_name) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (repo_id, normalized_name) DO UPDATE SET name = crates.name \
+         RETURNING id",
+    )
+    .bind(repo_id)
+    .bind(crate_name.as_str())
+    .bind(crate_name.lower())
+    .bind(crate_name.normalized())
+    .fetch_one(pool)
+    .await
+    .expect("insert crate");
+    let line = json!({
+        "name": name,
+        "vers": vers,
+        "deps": deps,
+        "cksum": "deadbeef",
+        "features": {},
+        "yanked": yanked,
+    });
+    let mut tx = pool.begin().await.expect("begin");
+    let version_id: i64 = sqlx::query_scalar(
+        "INSERT INTO crate_versions \
+         (crate_id, version, version_key, index_line, cksum, upstream_yanked) \
+         VALUES ($1, $2, $2, $3, 'deadbeef', $4) RETURNING id",
+    )
+    .bind(crate_id)
+    .bind(vers)
+    .bind(&line)
+    .bind(yanked)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("insert version");
+    graph::write_edges(&mut tx, version_id, &line)
+        .await
+        .expect("write edges");
+    tx.commit().await.expect("commit");
+    version_id
+}
+
+/// `(name, version)` pairs, sorted, for comparing node lists without caring
+/// about order.
+fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = items
+        .iter()
+        .map(|(name, vers)| ((*name).to_owned(), (*vers).to_owned()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Sorts a list of `(name, version)` pairs.
+fn sorted(mut items: Vec<(String, String)>) -> Vec<(String, String)> {
+    items.sort();
+    items
+}
+
+/// Serves the upstream index of `name` with one line per entry of `lines`.
+async fn mount_index_lines(upstream: &MockServer, name: &str, lines: &[Value]) {
+    let body: String = lines.iter().map(|line| line.to_string() + "\n").collect();
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path(name))))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(upstream)
+        .await;
+}
+
+/// One stored edge row, every column the write path sets.
+type EdgeRow = (
+    String,
+    String,
+    String,
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// `(dependency name, requirement)` pairs stored for one cached version.
+async fn stored_edges(pool: &PgPool, repo: &str, name: &str, vers: &str) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT vd.dep_name_lower, vd.req \
+         FROM version_deps vd \
+         JOIN crate_versions cv ON cv.id = vd.version_id \
+         JOIN crates c ON c.id = cv.crate_id \
+         JOIN repositories r ON r.id = c.repo_id \
+         WHERE r.name = $1 AND c.name_lower = $2 AND cv.version = $3 \
+         ORDER BY 1, 2",
+    )
+    .bind(repo)
+    .bind(name)
+    .bind(vers)
+    .fetch_all(pool)
+    .await
+    .expect("read edges")
+}
+
+async fn edge_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM version_deps")
+        .fetch_one(pool)
+        .await
+        .expect("count edges")
+}
+
+#[sqlx::test]
+async fn write_edges_stores_deps_with_kind_and_rename(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    let version_id = cache_with_deps(&pool, repo, "app", "1.0.0", false, json!([])).await;
+    let line = json!({
+        "name": "app",
+        "vers": "1.0.0",
+        "deps": [
+            dep("serde", "^1.0"),
+            {
+                "name": "alias",
+                "req": ">=0.3",
+                "kind": "dev",
+                "optional": true,
+                "target": "cfg(unix)",
+                "registry": "https://example.com/index",
+                "package": "Real-Pkg",
+            },
+            {"name": "tokio", "req": "1"},
+        ],
+    });
+    let mut tx = pool.begin().await.expect("begin");
+    graph::write_edges(&mut tx, version_id, &line)
+        .await
+        .expect("write edges");
+    tx.commit().await.expect("commit");
+
+    // The real package name is the lookup key, lowercased. `rename` keeps
+    // the package as written. Missing kind and optional take their defaults.
+    let rows: Vec<EdgeRow> = sqlx::query_as(
+        "SELECT dep_name_lower, req, kind, optional, target, registry, rename \
+             FROM version_deps WHERE version_id = $1 ORDER BY dep_name_lower",
+    )
+    .bind(version_id)
+    .fetch_all(&pool)
+    .await
+    .expect("read rows");
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "real-pkg".to_owned(),
+                ">=0.3".to_owned(),
+                "dev".to_owned(),
+                true,
+                Some("cfg(unix)".to_owned()),
+                Some("https://example.com/index".to_owned()),
+                Some("Real-Pkg".to_owned()),
+            ),
+            (
+                "serde".to_owned(),
+                "^1.0".to_owned(),
+                "normal".to_owned(),
+                false,
+                None,
+                None,
+                None,
+            ),
+            (
+                "tokio".to_owned(),
+                "1".to_owned(),
+                "normal".to_owned(),
+                false,
+                None,
+                None,
+                None,
+            ),
+        ]
+    );
+
+    // A rewrite replaces the version's rows instead of adding to them.
+    let mut tx = pool.begin().await.expect("begin");
+    graph::write_edges(
+        &mut tx,
+        version_id,
+        &json!({"name": "app", "vers": "1.0.0", "deps": []}),
+    )
+    .await
+    .expect("write edges");
+    tx.commit().await.expect("commit");
+    assert_eq!(edge_count(&pool).await, 0);
+}
+
+#[sqlx::test]
+async fn publish_and_remote_cache_both_write_edges(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    let deps = r#"[{"name":"serde","version_req":"^1.0","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal","registry":null,"explicit_name_in_toml":null}]"#;
+    let published =
+        testing::publish(&app, "private", "mylib", "1.0.0", deps, &app.admin_token).await;
+    assert_eq!(published.status(), StatusCode::OK);
+    assert_eq!(
+        stored_edges(&app.pool, "private", "mylib", "1.0.0").await,
+        [("serde".to_owned(), "^1.0".to_owned())],
+        "local publish writes its edges"
+    );
+
+    mount_index_lines(
+        &app.upstream,
+        "toolbox",
+        &[json!({
+            "name": "toolbox",
+            "vers": "1.0.0",
+            "deps": [dep("serde", "^1.0")],
+            "cksum": "deadbeef",
+            "features": {},
+            "yanked": false,
+        })],
+    )
+    .await;
+    let (status, _) =
+        testing::get_index(&app, "crates-io", "toolbox", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stored_edges(&app.pool, "crates-io", "toolbox", "1.0.0").await,
+        [("serde".to_owned(), "^1.0".to_owned())],
+        "remote cache fill writes its edges"
+    );
+}
+
+#[sqlx::test]
+async fn backfill_fills_missing_edges_and_is_idempotent(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    let (crate_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO crates (repo_id, name, name_lower, normalized_name) \
+         VALUES ($1, 'app', 'app', 'app') RETURNING id",
+    )
+    .bind(repo)
+    .fetch_one(&pool)
+    .await
+    .expect("insert crate");
+    // Versions cached before the graph existed have no edge rows.
+    for (vers, deps) in [("1.0.0", json!([dep("serde", "^1")])), ("2.0.0", json!([]))] {
+        sqlx::query(
+            "INSERT INTO crate_versions (crate_id, version, version_key, index_line, cksum) \
+             VALUES ($1, $2, $2, $3, 'deadbeef')",
+        )
+        .bind(crate_id)
+        .bind(vers)
+        .bind(json!({"name": "app", "vers": vers, "deps": deps}))
+        .execute(&pool)
+        .await
+        .expect("insert version");
+    }
+
+    // Only the version with dependencies has edges to fill.
+    assert_eq!(graph::backfill(&pool).await.expect("backfill"), 1);
+    assert_eq!(edge_count(&pool).await, 1);
+    assert_eq!(
+        stored_edges(&pool, "crates-io", "app", "1.0.0").await,
+        [("serde".to_owned(), "^1".to_owned())],
+    );
+
+    assert_eq!(graph::backfill(&pool).await.expect("second run"), 0);
+    assert_eq!(edge_count(&pool).await, 1, "a second run adds nothing");
+}
+
+#[sqlx::test]
+async fn dependencies_resolves_highest_matching_cached_version(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    cache_with_deps(
+        &pool,
+        repo,
+        "root",
+        "1.0.0",
+        false,
+        json!([dep("dep-x", "^1.0")]),
+    )
+    .await;
+    for (vers, yanked) in [
+        ("1.0.0", false),
+        ("1.2.0", false),
+        ("1.3.0-rc.1", false),
+        ("1.4.0", true),
+        ("2.0.0", false),
+    ] {
+        // Cached under the underscore spelling; the edge says `dep-x`.
+        cache_with_deps(&pool, repo, "dep_x", vers, yanked, json!([])).await;
+    }
+
+    let nodes = graph::dependencies(&pool, repo, "root", "1.0.0", 3)
+        .await
+        .expect("dependencies");
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    let node = &nodes[0];
+    // ^1.0 skips the pre-release and the yanked 1.4.0, and 2.0.0 is out of range.
+    assert_eq!(node.resolved_version.as_deref(), Some("1.2.0"), "{node:?}");
+    assert_eq!(node.crate_name, "dep-x");
+    assert_eq!(node.req, "^1.0");
+    assert_eq!(node.depth, 1);
+    assert!(node.approximate);
+}
+
+#[sqlx::test]
+async fn dependency_not_cached_reports_null_resolution(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    cache_with_deps(
+        &pool,
+        repo,
+        "root",
+        "1.0.0",
+        false,
+        json!([dep("missing", "1")]),
+    )
+    .await;
+
+    let nodes = graph::dependencies(&pool, repo, "root", "1.0.0", 3)
+        .await
+        .expect("dependencies");
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert_eq!(nodes[0].crate_name, "missing");
+    assert_eq!(nodes[0].resolved_version, None);
+}
+
+#[sqlx::test]
+async fn dependents_finds_reverse_edges_across_versions(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    let other = insert_repo(&pool, "other", "remote").await;
+    cache_with_deps(&pool, repo, "dep", "1.0.0", false, json!([])).await;
+    cache_with_deps(&pool, repo, "dep", "2.0.0", false, json!([])).await;
+    cache_with_deps(
+        &pool,
+        repo,
+        "alpha",
+        "1.0.0",
+        false,
+        json!([dep("dep", "^1.0")]),
+    )
+    .await;
+    cache_with_deps(
+        &pool,
+        repo,
+        "beta",
+        "1.0.0",
+        false,
+        json!([dep("dep", "^2")]),
+    )
+    .await;
+    cache_with_deps(
+        &pool,
+        repo,
+        "beta",
+        "2.0.0",
+        false,
+        json!([dep("dep", "^2")]),
+    )
+    .await;
+    // Same shape in another repo: never reported for this one.
+    cache_with_deps(
+        &pool,
+        other,
+        "gamma",
+        "1.0.0",
+        false,
+        json!([dep("dep", "^1")]),
+    )
+    .await;
+
+    let names = |nodes: Vec<graph::DependentNode>| {
+        sorted(
+            nodes
+                .into_iter()
+                .map(|node| (node.crate_name, node.version))
+                .collect(),
+        )
+    };
+    let at_1 = graph::dependents(&pool, repo, "dep", Some("1.0.0"), 1)
+        .await
+        .expect("dependents of 1.0.0");
+    assert_eq!(names(at_1), pairs(&[("alpha", "1.0.0")]));
+
+    let at_2 = graph::dependents(&pool, repo, "dep", Some("2.0.0"), 1)
+        .await
+        .expect("dependents of 2.0.0");
+    assert_eq!(names(at_2), pairs(&[("beta", "1.0.0"), ("beta", "2.0.0")]));
+
+    let any = graph::dependents(&pool, repo, "dep", None, 1)
+        .await
+        .expect("dependents of any version");
+    assert_eq!(
+        names(any),
+        pairs(&[("alpha", "1.0.0"), ("beta", "1.0.0"), ("beta", "2.0.0")])
+    );
+}
+
+#[sqlx::test]
+async fn dependencies_handles_cycles(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    cache_with_deps(&pool, repo, "a", "1.0.0", false, json!([dep("b", "1")])).await;
+    cache_with_deps(&pool, repo, "b", "1.0.0", false, json!([dep("a", "1")])).await;
+
+    // a -> b -> a: each version is expanded once, and the loop back to a is reported.
+    let forward = graph::dependencies(&pool, repo, "a", "1.0.0", 10)
+        .await
+        .expect("dependencies");
+    let got: Vec<(String, u8, Option<String>)> = forward
+        .iter()
+        .map(|node| {
+            (
+                node.crate_name.clone(),
+                node.depth,
+                node.resolved_version.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("b".to_owned(), 1, Some("1.0.0".to_owned())),
+            ("a".to_owned(), 2, Some("1.0.0".to_owned())),
+        ]
+    );
+
+    let reverse = graph::dependents(&pool, repo, "a", Some("1.0.0"), 10)
+        .await
+        .expect("dependents");
+    let got: Vec<(String, u8)> = reverse
+        .iter()
+        .map(|node| (node.crate_name.clone(), node.depth))
+        .collect();
+    assert_eq!(got, vec![("b".to_owned(), 1), ("a".to_owned(), 2)]);
+}
+
+#[sqlx::test]
+async fn depth_is_capped_at_ten(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    // chain00 -> chain01 -> ... -> chain11, twelve levels deep.
+    for i in 0..12 {
+        let deps = if i < 11 {
+            json!([dep(&format!("chain{:02}", i + 1), "1")])
+        } else {
+            json!([])
+        };
+        cache_with_deps(&pool, repo, &format!("chain{i:02}"), "1.0.0", false, deps).await;
+    }
+
+    let deep = graph::dependencies(&pool, repo, "chain00", "1.0.0", 99)
+        .await
+        .expect("dependencies");
+    assert_eq!(deep.len(), 10, "{deep:?}");
+    assert_eq!(deep.iter().map(|node| node.depth).max(), Some(10));
+
+    let shallow = graph::dependencies(&pool, repo, "chain00", "1.0.0", 0)
+        .await
+        .expect("dependencies");
+    assert_eq!(shallow.len(), 1, "a depth of 0 is raised to 1");
+
+    assert_eq!(graph::clamp_depth(0), 1);
+    assert_eq!(graph::clamp_depth(99), 10);
+    assert_eq!(graph::clamp_depth(3), 3);
+}
+
+#[sqlx::test]
+async fn impact_lists_affected_versions_and_their_dependents(pool: PgPool) {
+    let repo = insert_repo(&pool, "crates-io", "remote").await;
+    cache_with_deps(&pool, repo, "serde", "0.9.0", false, json!([])).await;
+    cache_with_deps(&pool, repo, "serde", "1.0.0", false, json!([])).await;
+    cache_with_deps(&pool, repo, "serde", "1.0.1", false, json!([])).await;
+    insert_advisory(
+        &pool,
+        "RUSTSEC-2099-0020",
+        "serde",
+        "vulnerability",
+        &[">=1.0.1"],
+    )
+    .await;
+    cache_with_deps(
+        &pool,
+        repo,
+        "toml",
+        "0.5.0",
+        false,
+        json!([dep("serde", "^1.0")]),
+    )
+    .await;
+    cache_with_deps(
+        &pool,
+        repo,
+        "old",
+        "1.0.0",
+        false,
+        json!([dep("serde", "0.9")]),
+    )
+    .await;
+    // Pinned to the fixed version, so it is not a dependent of an affected one.
+    cache_with_deps(
+        &pool,
+        repo,
+        "fresh",
+        "1.0.0",
+        false,
+        json!([dep("serde", "=1.0.1")]),
+    )
+    .await;
+
+    let impact = graph::impact(&pool, "RUSTSEC-2099-0020")
+        .await
+        .expect("impact");
+    let by_version: Vec<(String, Vec<(String, String)>)> = impact
+        .iter()
+        .map(|node| {
+            (
+                node.version.clone(),
+                sorted(
+                    node.dependents
+                        .iter()
+                        .map(|dependent| (dependent.crate_name.clone(), dependent.version.clone()))
+                        .collect(),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(
+        by_version,
+        vec![
+            ("0.9.0".to_owned(), pairs(&[("old", "1.0.0")])),
+            ("1.0.0".to_owned(), pairs(&[("toml", "0.5.0")])),
+        ]
+    );
+    assert!(
+        impact
+            .iter()
+            .all(|node| node.repo == "crates-io" && !node.yanked),
+        "{impact:?}"
+    );
+
+    let unknown = graph::impact(&pool, "RUSTSEC-2099-9999")
+        .await
+        .expect("impact of an unknown advisory");
+    assert_eq!(unknown, Vec::<graph::ImpactNode>::new());
 }
