@@ -723,6 +723,7 @@ async fn repo_create_virtual_applies_members_then_target(pool: PgPool) {
 }
 
 /// Serves `name` at `vers` from the fake upstream, with the given `deps`.
+/// The index path is lowercase, as the sparse index is, whatever the name's case.
 async fn mount_crate(app: &TestApp, name: &str, vers: &str, deps: serde_json::Value) {
     let line = serde_json::json!({
         "name": name,
@@ -732,7 +733,8 @@ async fn mount_crate(app: &TestApp, name: &str, vers: &str, deps: serde_json::Va
         "features": {},
         "yanked": false,
     });
-    let index = format!("/{}/{}/{name}", &name[..2], &name[2..4]);
+    let lower = name.to_ascii_lowercase();
+    let index = format!("/{}/{}/{lower}", &lower[..2], &lower[2..4]);
     Mock::given(method("GET"))
         .and(path(index))
         .respond_with(ResponseTemplate::new(200).set_body_string(format!("{line}\n")))
@@ -918,6 +920,102 @@ async fn dependents_prints_tree(pool: PgPool) {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.starts_with("tree-leaf 1.0.0"), "{}", out.stdout);
     assert!(out.stdout.contains("└── tree-root 1.0.0"), "{}", out.stdout);
+}
+
+/// One dependency edge for `serde_json` deps arrays, as Cargo's index writes it.
+fn dep_on(name: &str) -> serde_json::Value {
+    serde_json::json!([{
+        "name": name,
+        "req": "^1.0",
+        "kind": "normal",
+        "optional": false,
+        "target": null,
+        "package": null,
+        "registry": null,
+    }])
+}
+
+/// The tree lines of a human `crate dependents|dependencies` run: everything
+/// before the approximation footnote.
+fn tree_lines(stdout: &str) -> Vec<&str> {
+    assert!(stdout.contains("approximate:"), "{stdout}");
+    stdout
+        .lines()
+        .take_while(|line| !line.starts_with("approximate:"))
+        .collect()
+}
+
+/// Three levels: `tree-root` requires `tree_mid`, which is stored as
+/// `Tree-Mid` and requires `tree-leaf`. The requirement spells the middle
+/// crate differently from its stored name, so the two must still link.
+#[sqlx::test(migrations = "../server/migrations")]
+async fn dependents_prints_three_level_tree(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    mount_crate(&harness.app, "tree-leaf", "1.0.0", serde_json::json!([])).await;
+    mount_crate(&harness.app, "Tree-Mid", "1.0.0", dep_on("tree-leaf")).await;
+    mount_crate(&harness.app, "tree-root", "1.0.0", dep_on("tree_mid")).await;
+    for name in ["tree-leaf", "Tree-Mid", "tree-root"] {
+        let shown = harness.run(&["crate", "show", "crates-io", name]).await;
+        assert_eq!(shown.code, 0, "{}", shown.stderr);
+    }
+
+    let out = harness
+        .run(&[
+            "crate",
+            "dependents",
+            "crates-io",
+            "tree-leaf",
+            "1.0.0",
+            "--depth",
+            "3",
+        ])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        tree_lines(&out.stdout),
+        [
+            "tree-leaf 1.0.0",
+            "└── Tree-Mid 1.0.0  requires ^1.0 (normal)",
+            "    └── tree-root 1.0.0  requires ^1.0 (normal)",
+        ]
+    );
+}
+
+/// Three levels, the same chain read from the top: `tree-root` requires
+/// `tree_mid`, stored as `Tree-Mid`, which requires `tree-leaf`.
+#[sqlx::test(migrations = "../server/migrations")]
+async fn dependencies_prints_three_level_tree(pool: PgPool) {
+    let harness = Harness::new(pool).await;
+    mount_crate(&harness.app, "tree-leaf", "1.0.0", serde_json::json!([])).await;
+    mount_crate(&harness.app, "Tree-Mid", "1.0.0", dep_on("tree-leaf")).await;
+    mount_crate(&harness.app, "tree-root", "1.0.0", dep_on("tree_mid")).await;
+    for name in ["tree-leaf", "Tree-Mid", "tree-root"] {
+        let shown = harness.run(&["crate", "show", "crates-io", name]).await;
+        assert_eq!(shown.code, 0, "{}", shown.stderr);
+    }
+
+    let out = harness
+        .run(&[
+            "crate",
+            "dependencies",
+            "crates-io",
+            "tree-root",
+            "1.0.0",
+            "--depth",
+            "3",
+        ])
+        .await;
+
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        tree_lines(&out.stdout),
+        [
+            "tree-root 1.0.0",
+            "└── tree_mid 1.0.0  requires ^1.0 (normal)",
+            "    └── tree-leaf 1.0.0  requires ^1.0 (normal)",
+        ]
+    );
 }
 
 /// The file holds a token, so only its owner may read it.

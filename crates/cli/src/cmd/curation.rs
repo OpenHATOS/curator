@@ -5,7 +5,10 @@
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Subcommand, ValueEnum};
-use curator_core::api::{CreateWaiver, RuleView, UpdateRule, WaiverView};
+use curator_core::{
+    api::{CreateWaiver, RuleView, UpdateRule, WaiverView},
+    name::normalize,
+};
 use serde_json::{Map, Value};
 
 use crate::{config::Ctx, output};
@@ -449,9 +452,12 @@ struct Edge {
     text: String,
 }
 
-/// The identity of a node in a tree: a crate name and a version.
+/// The identity of a node in a tree: a crate name and a version. The name is
+/// normalized the way the server does (lowercase, `-` as `_`) before it is
+/// used, so a parent's stored name and a child's requirement spelling link up.
+/// Every call site, parent and child alike, goes through here.
 fn key(name: &str, version: &str) -> String {
-    format!("{name}@{version}")
+    format!("{}@{version}", normalize(name))
 }
 
 fn requirement(req: &str, kind: &str, optional: bool) -> String {
