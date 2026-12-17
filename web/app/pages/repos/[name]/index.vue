@@ -190,16 +190,18 @@ async function remove() {
         <h2>Publish target</h2>
         <label v-if="isOwner" class="flex max-w-xs flex-col gap-1.5">
           <span class="text-sm text-[#8c9aa9]">Where crates published to this repo are stored</span>
-          <select
-            v-model="publishTarget"
-            name="default_publish_target"
-            class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none disabled:opacity-60"
-            :disabled="savingTarget"
-            @change="setPublishTarget"
-          >
-            <option value="">None</option>
-            <option v-for="member in localMembers" :key="member" :value="member">{{ member }}</option>
-          </select>
+          <SelectWrap>
+            <select
+              v-model="publishTarget"
+              name="default_publish_target"
+              class="gallery-select"
+              :disabled="savingTarget"
+              @change="setPublishTarget"
+            >
+              <option value="">None</option>
+              <option v-for="member in localMembers" :key="member" :value="member">{{ member }}</option>
+            </select>
+          </SelectWrap>
         </label>
         <p v-else class="text-sm text-[#e8ecf0]">
           <span class="text-[#8c9aa9]">Where crates published to this repo are stored:</span>

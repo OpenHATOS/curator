@@ -71,11 +71,13 @@ function toggle(id: number) {
       </p>
     </div>
 
-    <form class="flex min-w-0 flex-wrap items-end gap-3 rounded-md border border-[#253244] bg-[#121b27] p-4" novalidate @submit.prevent="applyFilter">
+    <form class="rounded-md border border-[#253244] bg-[#121b27] p-4" novalidate @submit.prevent="applyFilter">
       <UFormField label="Action" name="action" class="min-w-0 max-w-full" help="Shows only entries with this action, such as token.create.">
-        <UInput v-model="actionInput" name="action" class="w-full" autocomplete="off" spellcheck="false" />
+        <div class="flex flex-wrap items-center gap-3">
+          <UInput v-model="actionInput" name="action" class="min-w-0 flex-1 sm:max-w-xs" autocomplete="off" spellcheck="false" />
+          <UButton type="submit" label="Apply" variant="outline" color="neutral" />
+        </div>
       </UFormField>
-      <UButton type="submit" label="Apply" variant="outline" color="neutral" />
     </form>
 
     <p v-if="loading && entries.length === 0" class="text-sm text-[#8c9aa9]">Loading…</p>

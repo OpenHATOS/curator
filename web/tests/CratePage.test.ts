@@ -133,6 +133,7 @@ describe('crate page', () => {
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('1.0.0'))
     expect(wrapper.text()).toContain('Override')
+    expect(wrapper.text()).not.toContain('In crates-io')
     expect(wrapper.text()).not.toContain('Delete version')
     expect(wrapper.text()).not.toContain('Release name')
   })
@@ -207,7 +208,8 @@ describe('crate page', () => {
     expect(rowText('1.2.0')).toContain('available (override)')
     expect(rowText('1.3.0')).toContain('yanked')
     expect(rowText('1.3.0')).not.toContain('upstream yanked')
-    expect(rowText('1.4.0')).not.toMatch(/yanked|available/)
+    expect(rowText('1.4.0')).not.toMatch(/yanked|available|ok/)
+    expect(rowText('1.4.0')).toContain('—')
   })
 
   it('versions_table_stays_mounted_while_reloading_after_an_override', async () => {

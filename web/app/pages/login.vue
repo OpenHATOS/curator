@@ -92,11 +92,23 @@ async function submit() {
           <span>Sign in with GitHub</span>
         </a>
 
-        <details v-if="showPassword" :open="!showGithub" class="flex flex-col gap-4">
-          <summary class="cursor-pointer text-sm font-medium text-[#39424e] hover:text-[#0f141b] hover:underline">
-            Sign in with the admin password
+        <component
+          :is="showGithub ? 'details' : 'div'"
+          v-if="showPassword"
+          class="group flex flex-col gap-4"
+        >
+          <summary
+            v-if="showGithub"
+            class="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-[#39424e] hover:text-[#0f141b] hover:underline [&::-webkit-details-marker]:hidden"
+          >
+            <UIcon
+              name="i-lucide-chevron-right"
+              class="size-4 shrink-0 transition-transform duration-150 group-open:rotate-90"
+              aria-hidden="true"
+            />
+            <span>Sign in with the admin password</span>
           </summary>
-          <form class="flex flex-col gap-4 pt-3" @submit.prevent="submit">
+          <form class="flex flex-col gap-4" :class="showGithub ? 'pt-3' : ''" @submit.prevent="submit">
             <div
               v-if="invalid"
               role="alert"
@@ -138,7 +150,7 @@ async function submit() {
               {{ pending ? 'Signing in…' : 'Sign in' }}
             </button>
           </form>
-        </details>
+        </component>
       </div>
     </div>
   </main>

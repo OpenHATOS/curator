@@ -178,14 +178,6 @@ async function releaseName() {
         <h1 ref="heading" tabindex="-1" class="mt-2 break-all focus:outline-none">
           {{ displayName }}
         </h1>
-        <p class="mt-1 text-sm text-[#8c9aa9]">
-          In
-          <NuxtLink
-            :to="`/repos/${encodeURIComponent(repoName)}`"
-            class="text-[#c9d2dc] hover:text-[#d9a441] hover:underline"
-          >{{ repoName }}</NuxtLink>
-          <template v-if="detail.repo !== repoName">, served by {{ detail.repo }}</template>
-        </p>
       </div>
 
       <div class="max-w-md">
@@ -215,7 +207,7 @@ async function releaseName() {
     <div v-if="detail.versions.length > 0" class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
       <table ref="versionsTable" tabindex="-1" class="w-full text-left text-sm focus:outline-none">
         <caption class="sr-only">Versions of {{ crateName }}</caption>
-        <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
+        <thead class="hidden border-b border-[#253244] text-xs text-[#8c9aa9] sm:table-header-group">
           <tr>
             <th scope="col" class="px-4 py-2.5 font-medium">Version</th>
             <th scope="col" class="px-4 py-2.5 font-medium">State</th>
@@ -228,19 +220,23 @@ async function releaseName() {
           </tr>
         </thead>
         <tbody class="divide-y divide-[#253244]">
-          <tr v-for="version in detail.versions" :key="version.version" class="hover:bg-[#1f2c3c]/40">
-            <td class="px-4 py-2.5 font-mono text-xs font-medium text-[#f1f4f7]">{{ version.version }}</td>
-            <td class="px-4 py-2.5">
+          <tr
+            v-for="version in detail.versions"
+            :key="version.version"
+            class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3 hover:bg-[#1f2c3c]/40 sm:table-row sm:p-0"
+          >
+            <td class="block font-mono text-xs font-medium text-[#f1f4f7] sm:table-cell sm:px-4 sm:py-2.5">{{ version.version }}</td>
+            <td class="block justify-self-end sm:table-cell sm:px-4 sm:py-2.5">
               <UBadge
                 v-if="yankBadge(version)"
                 :label="yankBadge(version)!.label"
                 :color="yankBadge(version)!.color"
                 variant="subtle"
               />
-              <span v-else class="text-xs text-[#4f9a8f]">ok</span>
+              <span v-else class="text-xs text-[#7d8a99]">—</span>
             </td>
-            <td class="px-4 py-2.5 text-[#c9d2dc]">{{ version.cached ? 'yes' : 'no' }}</td>
-            <td class="px-4 py-2.5">
+            <td class="hidden text-[#c9d2dc] sm:table-cell sm:px-4 sm:py-2.5">{{ version.cached ? 'yes' : 'no' }}</td>
+            <td class="block min-w-0 sm:table-cell sm:px-4 sm:py-2.5">
               <div class="flex items-center gap-2">
                 <code class="font-mono text-xs text-[#c9d2dc]" :title="version.cksum">{{ shortChecksum(version.cksum) }}</code>
                 <UButton
@@ -253,12 +249,12 @@ async function releaseName() {
                 />
               </div>
             </td>
-            <td class="px-4 py-2.5 whitespace-nowrap text-xs text-[#9aa7b5]">
+            <td class="hidden whitespace-nowrap text-xs text-[#9aa7b5] sm:table-cell sm:px-4 sm:py-2.5">
               <div v-if="version.published_at">Published <RelativeTime :at="version.published_at" /></div>
               <div v-if="version.fetched_at">Fetched <RelativeTime :at="version.fetched_at" /></div>
               <div v-if="!version.published_at && !version.fetched_at" class="text-[#7d8a99]">—</div>
             </td>
-            <td v-if="canEdit" class="px-4 py-2.5 text-right">
+            <td v-if="canEdit" class="block justify-self-end sm:table-cell sm:px-4 sm:py-2.5 sm:text-right">
               <UDropdownMenu v-if="repo.kind === 'remote'" :items="overrideItems(version)">
                 <UButton
                   :id="`override-${version.version}`"

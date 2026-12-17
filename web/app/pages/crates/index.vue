@@ -139,19 +139,21 @@ function isLocalRepo(repoName: string): boolean {
           class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] placeholder:text-[#8c9aa9] focus:border-[#d9a441] focus:outline-none"
         >
       </label>
-      <label class="flex flex-col gap-1.5">
+      <label class="flex min-w-44 flex-col gap-1.5">
         <span class="text-xs font-medium text-[#9aa7b5]">Repository</span>
-        <select
-          v-model="repo"
-          name="repo"
-          class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none"
-          @change="page = 1"
-        >
-          <option value="">All repositories</option>
-          <option v-for="entry in repoOptions" :key="entry.name" :value="entry.name">
-            {{ entry.name }}
-          </option>
-        </select>
+        <SelectWrap>
+          <select
+            v-model="repo"
+            name="repo"
+            class="gallery-select"
+            @change="page = 1"
+          >
+            <option value="">All repositories</option>
+            <option v-for="entry in repoOptions" :key="entry.name" :value="entry.name">
+              {{ entry.name }}
+            </option>
+          </select>
+        </SelectWrap>
       </label>
     </form>
 
@@ -163,45 +165,57 @@ function isLocalRepo(repoName: string): boolean {
       No crates match.
     </p>
 
-    <div v-else class="relative w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27]">
-      <table class="w-full text-left text-sm">
-        <caption class="sr-only">Crates, by repository and name</caption>
-        <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
-          <tr>
-            <th scope="col" class="px-4 py-2.5 font-medium">Name</th>
-            <th scope="col" class="px-4 py-2.5 font-medium">Repository</th>
-            <th scope="col" class="px-4 py-2.5 font-medium">Collection credit</th>
-            <th scope="col" class="px-4 py-2.5 font-medium">Latest</th>
-            <th scope="col" class="px-4 py-2.5 text-right font-medium">Versions</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-[#253244]">
-          <tr
-            v-for="crate in items"
-            :key="`${crate.repo}/${crate.name}`"
-            class="hover:bg-[#1f2c3c]/40"
-          >
-            <td class="px-4 py-2.5">
-              <NuxtLink
-                :to="crateHref(crate)"
-                class="font-semibold text-[#f1f4f7] hover:underline"
-              >
-                {{ crate.name }}
-              </NuxtLink>
-            </td>
-            <td class="px-4 py-2.5 text-[#9aa7b5]">{{ crate.repo }}</td>
-            <td
-              class="px-4 py-2.5 text-xs"
-              :class="isLocalRepo(crate.repo) ? 'font-medium text-[#4f9a8f]' : 'text-[#8c9aa9]'"
+    <template v-else>
+      <div class="flex flex-col gap-2.5 sm:hidden">
+        <CrateTag
+          v-for="crate in items"
+          :key="`${crate.repo}/${crate.name}`"
+          :crate="crate"
+          :credit-line="findCrateCreditLine(crate.repo, repos)"
+          :permanent="isLocalRepo(crate.repo)"
+        />
+      </div>
+
+      <div class="relative hidden w-full min-w-0 overflow-x-auto rounded-md border border-[#253244] bg-[#121b27] sm:block">
+        <table class="w-full text-left text-sm">
+          <caption class="sr-only">Crates, by repository and name</caption>
+          <thead class="border-b border-[#253244] text-xs text-[#8c9aa9]">
+            <tr>
+              <th scope="col" class="px-4 py-2.5 font-medium">Name</th>
+              <th scope="col" class="px-4 py-2.5 font-medium">Repository</th>
+              <th scope="col" class="px-4 py-2.5 font-medium">Collection credit</th>
+              <th scope="col" class="px-4 py-2.5 font-medium">Latest</th>
+              <th scope="col" class="px-4 py-2.5 text-right font-medium">Versions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[#253244]">
+            <tr
+              v-for="crate in items"
+              :key="`${crate.repo}/${crate.name}`"
+              class="hover:bg-[#1f2c3c]/40"
             >
-              {{ findCrateCreditLine(crate.repo, repos) }}
-            </td>
-            <td class="px-4 py-2.5 font-mono text-xs text-[#c9d2dc]">{{ crate.latest ?? '—' }}</td>
-            <td class="px-4 py-2.5 text-right text-[#c9d2dc] tabular-nums">{{ crate.versions.toLocaleString() }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+              <td class="px-4 py-2.5">
+                <NuxtLink
+                  :to="crateHref(crate)"
+                  class="font-semibold text-[#f1f4f7] hover:underline"
+                >
+                  {{ crate.name }}
+                </NuxtLink>
+              </td>
+              <td class="px-4 py-2.5 text-[#9aa7b5]">{{ crate.repo }}</td>
+              <td
+                class="px-4 py-2.5 text-xs"
+                :class="isLocalRepo(crate.repo) ? 'font-medium text-[#4f9a8f]' : 'text-[#8c9aa9]'"
+              >
+                {{ findCrateCreditLine(crate.repo, repos) }}
+              </td>
+              <td class="px-4 py-2.5 font-mono text-xs text-[#c9d2dc]">{{ crate.latest ?? '—' }}</td>
+              <td class="px-4 py-2.5 text-right text-[#c9d2dc] tabular-nums">{{ crate.versions.toLocaleString() }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
 
     <nav aria-label="Pages" class="flex flex-wrap items-center justify-between gap-4 text-sm">
       <UButton

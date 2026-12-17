@@ -107,13 +107,15 @@ async function copy(text: string, label: string) {
       <form v-else class="grid gap-4 rounded-md border border-[#253244] bg-[#121b27] p-4 sm:grid-cols-2" novalidate @submit.prevent>
         <label class="flex flex-col gap-1.5">
           <span class="text-sm font-medium text-[#e8ecf0]">Virtual repository</span>
-          <select
-            v-model="virtualRepo"
-            name="virtual_repo"
-            class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none"
-          >
-            <option v-for="repo in virtualRepos" :key="repo" :value="repo">{{ repo }}</option>
-          </select>
+          <SelectWrap>
+            <select
+              v-model="virtualRepo"
+              name="virtual_repo"
+              class="gallery-select"
+            >
+              <option v-for="repo in virtualRepos" :key="repo" :value="repo">{{ repo }}</option>
+            </select>
+          </SelectWrap>
         </label>
         <UFormField label="Registry name" name="registry_name" :error="registryError || undefined">
           <UInput v-model="registryName" name="registry_name" class="w-full" autocomplete="off" />

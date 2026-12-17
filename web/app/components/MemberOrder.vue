@@ -199,17 +199,19 @@ async function save() {
     <template v-if="isOwner">
       <label class="flex max-w-xs flex-col gap-1.5">
         <span class="text-xs font-medium text-[#9aa7b5]">Add member</span>
-        <select
-          name="add_member"
-          class="h-9 rounded-md border border-[#2c3b4f] bg-[#121b27] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none disabled:opacity-60"
-          :disabled="candidates.length === 0"
-          @change="addMember"
-        >
-          <option value="">
-            {{ candidates.length > 0 ? 'Choose a repository' : 'No repositories left to add' }}
-          </option>
-          <option v-for="name in candidates" :key="name" :value="name">{{ name }}</option>
-        </select>
+        <SelectWrap>
+          <select
+            name="add_member"
+            class="gallery-select bg-[#121b27]"
+            :disabled="candidates.length === 0"
+            @change="addMember"
+          >
+            <option value="">
+              {{ candidates.length > 0 ? 'Choose a repository' : 'No repositories left to add' }}
+            </option>
+            <option v-for="name in candidates" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </SelectWrap>
       </label>
 
       <div class="flex flex-wrap gap-2">

@@ -112,16 +112,18 @@ function submit() {
 
     <label class="flex flex-col gap-1.5">
       <span class="text-sm font-medium text-[#e8ecf0]">Kind</span>
-      <select
-        v-model="kind"
-        name="kind"
-        class="h-9 rounded-md border border-[#2c3b4f] bg-[#17212e] px-3 text-sm text-[#f1f4f7] focus:border-[#d9a441] focus:outline-none disabled:opacity-60"
-        :disabled="isEdit"
-      >
-        <option v-for="option in kinds" :key="option.value" :value="option.value">
-          {{ option.label }}
-        </option>
-      </select>
+      <SelectWrap>
+        <select
+          v-model="kind"
+          name="kind"
+          class="gallery-select"
+          :disabled="isEdit"
+        >
+          <option v-for="option in kinds" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </SelectWrap>
       <span class="text-xs text-[#8c9aa9]">{{ hint }}</span>
     </label>
 
