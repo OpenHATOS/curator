@@ -108,7 +108,7 @@ function toggle(id: number) {
               <td class="px-4 py-2.5 text-right">
                 <button
                   type="button"
-                  class="rounded-sm px-2 py-1 text-xs font-medium text-[#d9a441] hover:underline"
+                  class="rounded-sm px-2 py-1 text-xs font-medium text-[#c9d2dc] hover:text-[#f1f4f7] hover:underline"
                   :aria-expanded="expanded.has(entry.id)"
                   :aria-controls="`audit-details-${entry.id}`"
                   :aria-label="`${expanded.has(entry.id) ? 'Hide' : 'Show'} details for entry ${entry.id}`"

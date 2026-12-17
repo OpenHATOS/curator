@@ -86,7 +86,7 @@ async function submit() {
         <a
           v-if="showGithub"
           :href="githubHref"
-          class="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#d9a441] px-4 py-2.5 text-sm font-semibold text-[#0f141b] transition-colors duration-150 hover:bg-[#ecc05f] focus-visible:outline-2 focus-visible:outline-[#0f141b] focus-visible:outline-offset-2"
+          class="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#0f141b] px-4 py-2.5 text-sm font-semibold text-[#f1f4f7] transition-colors duration-150 hover:bg-[#1f2c3c] focus-visible:outline-2 focus-visible:outline-[#d9a441] focus-visible:outline-offset-2"
         >
           <UIcon name="i-lucide-git-branch" class="size-4" aria-hidden="true" />
           <span>Sign in with GitHub</span>

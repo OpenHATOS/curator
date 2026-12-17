@@ -19,7 +19,7 @@
   --color-gallery-900: #121b27;
   --color-gallery-950: #0f1722;
 
-  /* Spotlight amber: reserved for attention, primary action, and degraded cache states */
+  /* Spotlight amber: reserved for attention, focus rings, and degraded cache states */
   --color-spotlight-50: #fdf8ec;
   --color-spotlight-100: #faeccb;
   --color-spotlight-200: #f4d892;
@@ -97,7 +97,7 @@
   --ui-text-highlighted: #f1f4f7;
   --ui-text-inverted: #0f141b;
 
-  --ui-primary: #d9a441;
+  --ui-primary: #e8ecf0;
   --ui-secondary: #8c9aa9;
   --ui-success: #4f9a8f;
   --ui-warning: #d9a441;

@@ -128,7 +128,7 @@ async function remove() {
       </NuxtLink>
       <div class="mt-2 flex flex-wrap items-center gap-3">
         <h1 class="break-all">{{ repo.name }}</h1>
-        <UBadge :label="repo.kind" :color="repo.kind === 'local' ? 'success' : repo.kind === 'virtual' ? 'warning' : 'neutral'" variant="subtle" />
+        <UBadge :label="repo.kind" :color="repo.kind === 'local' ? 'success' : 'neutral'" variant="subtle" />
       </div>
       <p class="mt-1 text-sm text-[#8c9aa9]">
         {{ repoCreditLine(repo) }} · Created <RelativeTime :at="repo.created_at" />
@@ -219,7 +219,7 @@ async function remove() {
       aria-labelledby="danger-heading"
       class="flex flex-col gap-3 border-t border-[#253244] pt-6"
     >
-      <h2 id="danger-heading" class="text-[#f06b6b]">Danger zone</h2>
+      <h2 id="danger-heading">Danger zone</h2>
       <p class="text-sm text-[#8c9aa9]">
         Deleting a repository removes its crate records. Blobs stay on disk.
       </p>

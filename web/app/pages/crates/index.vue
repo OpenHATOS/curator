@@ -184,7 +184,7 @@ function isLocalRepo(repoName: string): boolean {
             <td class="px-4 py-2.5">
               <NuxtLink
                 :to="crateHref(crate)"
-                class="font-semibold text-[#f1f4f7] hover:text-[#d9a441] hover:underline"
+                class="font-semibold text-[#f1f4f7] hover:underline"
               >
                 {{ crate.name }}
               </NuxtLink>

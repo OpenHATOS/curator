@@ -98,7 +98,7 @@ async function copy(text: string, label: string) {
     <template v-else>
       <p v-if="virtualRepos.length === 0" class="rounded-md border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
         There are no virtual repositories yet.
-        <NuxtLink to="/repos/new" class="text-[#d9a441] underline">
+        <NuxtLink to="/repos/new" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">
           Create one
         </NuxtLink>
         first.
@@ -163,7 +163,7 @@ async function copy(text: string, label: string) {
 
         <p class="text-sm text-[#c9d2dc]">
           For CI,
-          <NuxtLink to="/tokens?create=read" class="text-[#d9a441] underline">create a read token</NuxtLink>.
+          <NuxtLink to="/tokens?create=read" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">create a read token</NuxtLink>.
         </p>
       </template>
     </template>

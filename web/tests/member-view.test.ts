@@ -158,7 +158,7 @@ describe('member view', () => {
     await waitForSignedIn()
 
     expect(wrapper.find('button[aria-label^="Delete version"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('Crate name')
+    expect(wrapper.text()).not.toContain('Release this name')
     expect(buttonLabels(wrapper)).not.toContain('Release name')
   })
 

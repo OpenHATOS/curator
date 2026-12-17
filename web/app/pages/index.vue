@@ -221,7 +221,7 @@ function isLocalRepo(repoName: string): boolean {
           <h2 id="crates-heading">Crates</h2>
           <NuxtLink
             to="/crates"
-            class="text-xs font-medium text-[#d9a441] hover:underline"
+            class="text-xs font-medium text-[#c9d2dc] hover:text-[#f1f4f7] hover:underline"
           >
             Browse all crates
           </NuxtLink>
@@ -240,7 +240,7 @@ function isLocalRepo(repoName: string): boolean {
         </div>
         <p v-else class="rounded-[2px] border border-[#253244] bg-[#121b27] px-4 py-4 text-sm text-[#8c9aa9]">
           No crates cached or published yet. Configure cargo on
-          <NuxtLink to="/setup" class="text-[#d9a441] hover:underline">Cargo setup</NuxtLink>
+          <NuxtLink to="/setup" class="text-[#c9d2dc] underline hover:text-[#f1f4f7]">Cargo setup</NuxtLink>
           to begin pulling or publishing crates.
         </p>
       </section>
@@ -251,7 +251,7 @@ function isLocalRepo(repoName: string): boolean {
           <h2 id="activity-heading">Recent activity</h2>
           <NuxtLink
             to="/audit"
-            class="text-xs font-medium text-[#d9a441] hover:underline"
+            class="text-xs font-medium text-[#c9d2dc] hover:text-[#f1f4f7] hover:underline"
           >
             Full audit log
           </NuxtLink>

@@ -205,7 +205,7 @@ async function releaseName() {
       role="status"
       class="flex items-start gap-3 rounded-[2px] border border-[#2c3b4f] bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
     >
-      <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-[#d9a441]" aria-hidden="true" />
+      <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-[#9aa7b5]" aria-hidden="true" />
       <p>
         This name is reserved by {{ detail.repo }} with no versions. Release the name to let
         lower-precedence repositories serve it.
@@ -290,7 +290,7 @@ async function releaseName() {
       aria-labelledby="danger-heading"
       class="flex flex-col gap-3 border-t border-[#253244] pt-6"
     >
-      <h2 id="danger-heading" class="text-[#f06b6b]">Crate name</h2>
+      <h2 id="danger-heading">Release this name</h2>
       <p v-if="isTombstone" class="text-sm text-[#8c9aa9]">
         The name is free of versions. Releasing it lets lower-precedence repositories serve it.
       </p>

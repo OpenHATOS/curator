@@ -1,7 +1,7 @@
 export default defineAppConfig({
   ui: {
     colors: {
-      primary: 'spotlight',
+      primary: 'gallery',
       neutral: 'gallery',
       success: 'patina',
       warning: 'spotlight',
