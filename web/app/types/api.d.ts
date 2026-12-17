@@ -41,6 +41,220 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/curation/advisories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/curation/advisories?crate=&page=&per_page=`: stored
+         *     `RustSec` advisories, newest first. `crate` matches the name as the index
+         *     spells it, so `serde-yaml` and `serde_yaml` are the same.
+         */
+        get: operations["list_advisories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/advisories/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/curation/advisories/status`: when the advisory database
+         *     was last synced, and whether that sync failed.
+         */
+        get: operations["advisory_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/advisories/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/v1/admin/curation/advisories/sync`: fetches the `RustSec` advisory
+         *     database now. A failure keeps the stored advisories and enforcement, and
+         *     the failure is returned as 503 and recorded in the sync status.
+         */
+        post: operations["sync_advisories"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/advisories/{id}/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/curation/advisories/{id}/impact`: every cached remote
+         *     version the advisory affects, with the versions that depend on each one
+         *     three levels deep. A withdrawn advisory affects nothing.
+         */
+        get: operations["impact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/blocked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/curation/blocked?repo=&page=&per_page=`: cached versions
+         *     that an enforcing rule blocks, most recently blocked first. Dry-run hits are
+         *     not listed. The `repo` filter names the repo that stores the decision, so a
+         *     virtual repo matches nothing; query its remote member instead.
+         */
+        get: operations["blocked"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/evaluate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/curation/evaluate?repo=&crate=&version=`: the full
+         *     verdict for one cached version, with its blocking, dry-run and waived
+         *     reasons. Read-only: it records nothing. It answers from the cache, so a
+         *     crate that has never been fetched is not found.
+         */
+        get: operations["evaluate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** `GET /api/v1/admin/curation/rules`: the five rules, ordered by name. */
+        get: operations["list_rules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/rules/{rule}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * `PUT /api/v1/admin/curation/rules/{rule}`: replaces a rule's enabled flag,
+         *     mode and parameters. The parameters must decode as the rule's own settings
+         *     and be in range, so a negative age or an unknown key is refused.
+         */
+        put: operations["update_rule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/waivers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/curation/waivers?repo=&include_inactive=`: waivers,
+         *     oldest first. Revoked and expired waivers are left out unless
+         *     `include_inactive` is `true`.
+         */
+        get: operations["list_waivers"];
+        put?: never;
+        /**
+         * `POST /api/v1/admin/curation/waivers`: exempts a crate, or some of its
+         *     versions, from one rule or from every rule.
+         * @description `repo` may be a remote repo or a virtual repo. A virtual repo resolves to
+         *     the member that caches the crate; the waiver is stored against that member.
+         *     The crate name may be spelled differently from the cached one. A blank
+         *     `version_req` is the same as omitting it, and covers every version.
+         */
+        post: operations["create_waiver"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/curation/waivers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * `DELETE /api/v1/admin/curation/waivers/{id}`: revokes a waiver. It stops
+         *     applying at once; the row stays for the record.
+         */
+        delete: operations["revoke_waiver"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/repos": {
         parameters: {
             query?: never;
@@ -120,6 +334,56 @@ export interface paths {
          *     one version of a local crate. Blobs stay on disk.
          */
         delete: operations["delete_version"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependencies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependencies?depth=`:
+         *     the dependency tree of this version. Each requirement resolves to the
+         *     highest cached non-yanked version it matches, and is `null` when none does.
+         *     The result has one node per dependency edge, so a version with both a normal
+         *     and a build edge to one crate lists it twice. Dev dependencies are stored but
+         *     not followed, because Cargo does not build them for a consumer. Depth
+         *     defaults to 3 and is clamped to 1 to 10. The answer is approximate.
+         */
+        get: operations["dependencies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/admin/repos/{name}/crates/{crate}/versions/{vers}/dependents?depth=`:
+         *     cached versions that depend on this one, walking up to `depth` levels
+         *     (default 3, clamped to 1 to 10). An edge counts only when its requirement
+         *     resolves to this version, which is the highest cached non-yanked version it
+         *     matches. So a yanked version has no dependents. Dev dependencies are stored
+         *     but not followed, because Cargo does not build them for a consumer. The
+         *     answer is approximate.
+         */
+        get: operations["dependents"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -379,7 +643,8 @@ export interface paths {
          *     `github:<login>` or `token:<name>`), its role and how it signed in.
          * @description # Errors
          *
-         *     Returns `Unauthorized` when there is no valid session or token.
+         *     Returns `Unauthorized` when there is no valid session or token, and
+         *     `Forbidden` when a recognized token has no active read access.
          */
         get: operations["me"];
         put?: never;
@@ -411,6 +676,24 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One `RustSec` advisory as stored. */
+        AdvisoryView: {
+            aliases: string[];
+            /** @description The crate's name, lowercased, as the advisory names it. */
+            crate_name: string;
+            /** Format: float */
+            cvss_score?: number | null;
+            date: string;
+            id: string;
+            /** @description `vulnerability`, `unmaintained`, `unsound` or `notice`. */
+            kind: string;
+            patched: string[];
+            title: string;
+            unaffected: string[];
+            url?: string | null;
+            /** @description Withdrawn advisories never block. */
+            withdrawn: boolean;
+        };
         /** @description One row of the audit log. */
         AuditEntry: {
             action: string;
@@ -426,6 +709,19 @@ export interface components {
         AuthMethods: {
             github: boolean;
             password: boolean;
+        };
+        /** @description A cached version that the policy blocks, with the rules that block it. */
+        BlockedVersionView: {
+            /**
+             * Format: date-time
+             * @description When the block was last recorded.
+             */
+            blocked_at: string;
+            crate_name: string;
+            repo: string;
+            /** @description The enforcing rules that block the version, by name. */
+            rules: string[];
+            version: string;
         };
         /** @description A crate with all of its versions. */
         CrateDetail: {
@@ -469,10 +765,79 @@ export interface components {
             name: string;
             scopes: components["schemas"]["Scope"][];
         };
+        /** @description Request body to create a waiver. */
+        CreateWaiver: {
+            /**
+             * @description The crate name. Spelling may differ from the cached one: `serde-yaml`
+             *     matches `serde_yaml`.
+             */
+            crate: string;
+            /**
+             * Format: date-time
+             * @description When the waiver stops applying. Must be in the future.
+             */
+            expires_at?: string | null;
+            /** @description Why the exemption is granted. Must not be blank. */
+            reason: string;
+            /** @description A remote repo, or a virtual repo whose owner for the crate is remote. */
+            repo: string;
+            /** @description A rule name. Omitted lifts every rule. */
+            rule?: string | null;
+            /** @description A semver requirement. Blank or omitted covers every version. */
+            version_req?: string | null;
+        };
         /** @description A newly created token. `token` is the only time the secret is returned. */
         CreatedToken: {
             info: components["schemas"]["TokenInfo"];
             token: string;
+        };
+        /** @description One dependency edge of a version, with the version it resolves to. */
+        DependencyNode: {
+            /** @description Always true. See [`DependentNode::approximate`]. */
+            approximate: boolean;
+            /** @description The dependency's crate name, lowercased as the requirement names it. */
+            crate_name: string;
+            /** Format: int32 */
+            depth: number;
+            from_crate: string;
+            from_version: string;
+            kind: string;
+            optional: boolean;
+            req: string;
+            /**
+             * @description The highest cached non-yanked match, or `None` when the crate is not
+             *     cached or no cached version matches.
+             */
+            resolved_version?: string | null;
+            target?: string | null;
+        };
+        /** @description A version that depends on the target, one level per `depth`. */
+        DependentNode: {
+            /**
+             * @description Always true. An edge counts only when its requirement resolves to the
+             *     node it points at: the highest cached non-yanked version it matches. A
+             *     yanked version therefore has no dependents. This is not a lockfile pick.
+             */
+            approximate: boolean;
+            crate_name: string;
+            /** @description The node this version depends on, one level closer to the query. */
+            depends_on_crate: string;
+            depends_on_version?: string | null;
+            /** Format: int32 */
+            depth: number;
+            kind: string;
+            optional: boolean;
+            /** @description The requirement this version places on the node it depends on. */
+            req: string;
+            version: string;
+        };
+        /** @description An affected cached version and the versions that depend on it. */
+        ImpactNode: {
+            crate_name: string;
+            dependents: components["schemas"]["DependentNode"][];
+            repo: string;
+            version: string;
+            yanked: boolean;
         };
         /** @description Request body for admin login. */
         Login: {
@@ -499,6 +864,28 @@ export interface components {
             state: string;
         };
         /** @description One page of a list endpoint. */
+        Page_AdvisoryView: {
+            items: {
+                aliases: string[];
+                /** @description The crate's name, lowercased, as the advisory names it. */
+                crate_name: string;
+                /** Format: float */
+                cvss_score?: number | null;
+                date: string;
+                id: string;
+                /** @description `vulnerability`, `unmaintained`, `unsound` or `notice`. */
+                kind: string;
+                patched: string[];
+                title: string;
+                unaffected: string[];
+                url?: string | null;
+                /** @description Withdrawn advisories never block. */
+                withdrawn: boolean;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        /** @description One page of a list endpoint. */
         Page_AuditEntry: {
             items: {
                 action: string;
@@ -514,6 +901,23 @@ export interface components {
             total: number;
         };
         /** @description One page of a list endpoint. */
+        Page_BlockedVersionView: {
+            items: {
+                /**
+                 * Format: date-time
+                 * @description When the block was last recorded.
+                 */
+                blocked_at: string;
+                crate_name: string;
+                repo: string;
+                /** @description The enforcing rules that block the version, by name. */
+                rules: string[];
+                version: string;
+            }[];
+            /** Format: int64 */
+            total: number;
+        };
+        /** @description One page of a list endpoint. */
         Page_CrateSummary: {
             items: {
                 latest?: string | null;
@@ -524,6 +928,15 @@ export interface components {
             }[];
             /** Format: int64 */
             total: number;
+        };
+        /** @description One reason a rule gave for a verdict. */
+        ReasonView: {
+            advisory_id?: string | null;
+            message: string;
+            rule: string;
+            url?: string | null;
+            /** @description True when the publish date was unknown and first-seen time stood in for it. */
+            used_fallback_date: boolean;
         };
         /** @description Settings for a remote (pull-through cache) repo. */
         RemoteSettings: {
@@ -558,6 +971,16 @@ export interface components {
             owner?: string | null;
             virtual_repo: string;
         };
+        /** @description One curation rule's stored settings. */
+        RuleView: {
+            enabled: boolean;
+            /** @description `enforce` (blocks) or `dry_run` (reports only). */
+            mode: string;
+            /** @description The rule's parameters, as stored. */
+            params: Record<string, never>;
+            /** @description One of `vulnerable`, `unmaintained`, `stale`, `single_version` or `immature`. */
+            rule: string;
+        };
         /**
          * @description A permission carried by an API token.
          * @enum {string}
@@ -586,6 +1009,30 @@ export interface components {
             /** Format: int64 */
             versions: number;
         };
+        /** @description The outcome of a sync triggered through the API. */
+        SyncOutcomeView: {
+            /**
+             * Format: int64
+             * @description Advisories stored after the sync.
+             */
+            advisories: number;
+            /** @description False when upstream reported the snapshot unchanged. */
+            changed: boolean;
+        };
+        /** @description What the last `RustSec` sync recorded. */
+        SyncStatusView: {
+            /** Format: int64 */
+            advisory_count: number;
+            /** @description The message of the last failure. Cleared by a successful sync. */
+            error?: string | null;
+            /** @description `ok`, `error`, or `never` when no sync has run. */
+            status: string;
+            /**
+             * Format: date-time
+             * @description When the stored advisories were last confirmed current. `null` if no sync has succeeded.
+             */
+            synced_at?: string | null;
+        };
         /** @description An API token as listed. The secret is never included. */
         TokenInfo: {
             /** Format: date-time */
@@ -609,6 +1056,14 @@ export interface components {
             remote?: components["schemas"]["RemoteSettings"] | null;
             virtual?: components["schemas"]["VirtualSettings"] | null;
         };
+        /** @description Request body to replace one curation rule's settings. */
+        UpdateRule: {
+            enabled: boolean;
+            /** @description `enforce` or `dry_run`. */
+            mode: string;
+            /** @description The rule's parameters. `null` stores `{}`, which means the defaults. */
+            params?: Record<string, never>;
+        };
         /** @description Health of one remote repo's upstream. */
         UpstreamHealth: {
             /**
@@ -620,9 +1075,50 @@ export interface components {
             ok: boolean;
             repo: string;
         };
+        /** @description The policy verdict for one crate version. */
+        VerdictView: {
+            /** @description Reasons that block the version. */
+            blocked: components["schemas"]["ReasonView"][];
+            crate_name: string;
+            /** @description Reasons from dry-run rules. They never block. */
+            dry_run: components["schemas"]["ReasonView"][];
+            /** @description True when at least one enforcing rule blocks the version. */
+            is_blocked: boolean;
+            /**
+             * @description The repo whose policy decided: the remote owner, or the local owner of
+             *     a virtual repo's crate (never gated).
+             */
+            repo: string;
+            version: string;
+            /** @description Reasons that a waiver lifted. */
+            waived: components["schemas"]["ReasonView"][];
+        };
         /** @description Settings for a virtual repo. */
         VirtualSettings: {
             default_publish_target?: string | null;
+        };
+        /** @description A waiver, which exempts a crate, or some of its versions, from a rule. */
+        WaiverView: {
+            /** @description True when the waiver is neither revoked nor expired. */
+            active: boolean;
+            /** @description The crate's name as cached in `repo`. */
+            crate_name: string;
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            /** Format: date-time */
+            expires_at?: string | null;
+            /** Format: int64 */
+            id: number;
+            reason: string;
+            /** @description The remote repo the waiver belongs to. */
+            repo: string;
+            /** Format: date-time */
+            revoked_at?: string | null;
+            /** @description The rule this waiver lifts. `null` lifts every rule. */
+            rule?: string | null;
+            /** @description A semver requirement such as `<1.0.0`. `null` covers every version. */
+            version_req?: string | null;
         };
         /** @description Request body to set or clear a yank override. */
         YankOverride: {
@@ -699,6 +1195,421 @@ export interface operations {
                 };
             };
             /** @description The repo filter names no repo */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_advisories: {
+        parameters: {
+            query?: {
+                /** @description Only advisories for this crate */
+                crate?: string;
+                /** @description 1-based page, default 1 */
+                page?: number;
+                /** @description Items per page, 1 to 100, default 20 */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of advisories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AdvisoryView"];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    advisory_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The last sync's status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncStatusView"];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sync_advisories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sync ran */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncOutcomeView"];
+                };
+            };
+            /** @description The caller lacks the admin scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The advisory database could not be fetched or read; the stored advisories are kept */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    impact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Advisory id, such as RUSTSEC-2024-0001 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The affected versions and their dependents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImpactNode"][];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such advisory */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    blocked: {
+        parameters: {
+            query?: {
+                /** @description Only versions of this repo */
+                repo?: string;
+                /** @description 1-based page, default 1 */
+                page?: number;
+                /** @description Items per page, 1 to 100, default 20 */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of blocked versions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_BlockedVersionView"];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The repo filter names no repo */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evaluate: {
+        parameters: {
+            query: {
+                /** @description Remote or virtual repo name */
+                repo: string;
+                /** @description Crate name */
+                crate: string;
+                /** @description Version to judge */
+                version: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The verdict */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerdictView"];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such repo, or the crate or version is not cached */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_rules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every rule's stored settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleView"][];
+                };
+            };
+            /** @description No credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description vulnerable, unmaintained, stale, single_version or immature */
+                rule: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRule"];
+            };
+        };
+        responses: {
+            /** @description The saved rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleView"];
+                };
+            };
+            /** @description Unknown mode, or parameters that do not decode or are out of range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller lacks the admin scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such rule */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_waivers: {
+        parameters: {
+            query?: {
+                /** @description Only waivers of this remote repo */
+                repo?: string;
+                /** @description Include revoked and expired waivers, default false */
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The waivers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaiverView"][];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The repo filter names no repo */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_waiver: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWaiver"];
+            };
+        };
+        responses: {
+            /** @description The waiver was created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaiverView"];
+                };
+            };
+            /** @description Blank reason, unparsable version_req, unknown rule, invalid crate name, unknown repo, expires_at not in the future, or a repo whose owner for the crate is local */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller lacks the admin scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The crate is not cached in the owning repo */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_waiver: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Waiver id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The waiver was revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller lacks the admin scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No active waiver has this id */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -992,6 +1903,94 @@ export interface operations {
                 content?: never;
             };
             /** @description No such repo, crate or version */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dependencies: {
+        parameters: {
+            query?: {
+                /** @description Levels to walk, 1 to 10, default 3 */
+                depth?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Repo name. A virtual repo answers through its owning member */
+                name: string;
+                /** @description Crate name */
+                crate: string;
+                /** @description Version */
+                vers: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The dependency edges, shallowest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DependencyNode"][];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such repo, crate or cached version */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dependents: {
+        parameters: {
+            query?: {
+                /** @description Levels to walk, 1 to 10, default 3 */
+                depth?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Repo name. A virtual repo answers through its owning member */
+                name: string;
+                /** @description Crate name */
+                crate: string;
+                /** @description Version */
+                vers: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The dependents, shallowest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DependentNode"][];
+                };
+            };
+            /** @description The caller lacks the read scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such repo, crate or cached version */
             404: {
                 headers: {
                     [name: string]: unknown;
