@@ -69,7 +69,7 @@ async function submit() {
       </div>
 
       <div class="mt-4 flex flex-col gap-4 border-t border-[var(--label-rule)] pt-4">
-        <StatusNotice v-if="expired">
+        <StatusNotice v-if="expired" icon="i-lucide-info">
           <span>Your session ended. Sign in again.</span>
         </StatusNotice>
 

@@ -147,7 +147,7 @@ async function explain() {
         </ol>
       </div>
 
-      <StatusNotice v-if="result.multiple_members_have_name">
+      <StatusNotice v-if="result.multiple_members_have_name" tone="neutral">
         <span>More than one member has this crate name. The member higher in the order is served.</span>
       </StatusNotice>
     </template>
