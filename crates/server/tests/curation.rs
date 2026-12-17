@@ -297,3 +297,54 @@ async fn sync_uses_etag(pool: PgPool) {
         }
     );
 }
+
+#[sqlx::test]
+async fn sync_keeps_data_when_snapshot_has_no_advisories(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    serve_snapshot(&app.advisory_db, "\"v1\"", &two_advisories()).await;
+    sync::sync_once(&app.state).await.expect("first sync");
+
+    // A valid tarball with no advisory files: a layout change or an empty database.
+    serve_snapshot(
+        &app.advisory_db,
+        "\"v2\"",
+        &[("serde_yaml/README.md", "not an advisory\n".to_owned())],
+    )
+    .await;
+    let result = sync::sync_once(&app.state).await;
+    assert!(result.is_err(), "an empty snapshot must fail the sync");
+
+    let stored = sync::status(&app.pool)
+        .await
+        .expect("read status")
+        .expect("sync recorded a status");
+    assert_eq!(stored.status, "error");
+    assert!(stored.error.is_some(), "the failure is recorded");
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM advisories ORDER BY id")
+        .fetch_all(&app.pool)
+        .await
+        .expect("read ids");
+    assert_eq!(ids, ["RUSTSEC-2024-0001", "RUSTSEC-2024-0002"]);
+}
+
+#[sqlx::test]
+async fn first_failed_sync_records_error_without_prior_state(pool: PgPool) {
+    let app = testing::spawn(pool).await;
+    Mock::given(method("GET"))
+        .and(path(ADVISORY_DB_PATH))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&app.advisory_db)
+        .await;
+
+    let result = sync::sync_once(&app.state).await;
+    assert!(result.is_err(), "a 500 must fail the sync");
+
+    let stored = sync::status(&app.pool)
+        .await
+        .expect("read status")
+        .expect("failed sync recorded a status row");
+    assert_eq!(stored.status, "error");
+    assert!(stored.error.is_some(), "the failure is recorded");
+    assert_eq!(stored.synced_at, None, "no sync has ever succeeded");
+    assert_eq!(stored.advisory_count, 0);
+}

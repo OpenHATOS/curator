@@ -6,7 +6,7 @@
 
 use std::{io::Read, path::Path, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use reqwest::{
     StatusCode,
@@ -161,6 +161,11 @@ async fn fetch_and_store(state: &AppState) -> Result<SyncOutcome> {
     let advisories = tokio::task::spawn_blocking(move || parse_snapshot(&body))
         .await
         .context("parse advisory database")??;
+    if advisories.is_empty() {
+        // An empty snapshot would wipe the last good data. Fail instead, so the
+        // previous rows stay and the error is recorded.
+        bail!("advisory database contained no advisories");
+    }
 
     let count = advisories.len();
     store(&state.pool, &advisories, etag.as_deref()).await?;
