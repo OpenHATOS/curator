@@ -208,9 +208,9 @@ per crate. Non-crates.io upstreams that lack the API leave dates unknown.
 
 ### Failure behavior
 
-- Unknown publish date: `immature` and `stale` do not block, and the
-  verdict records "date unknown" so the UI can show it. This favours
-  availability over the age gate when crates.io's API is down.
+- Unknown publish date: `immature` uses curator's first-seen time as the
+  date (see decision 18); `stale` does not block. The verdict records that
+  the date was a fallback so the UI can show it.
 - RustSec never synced: `vulnerable` and `unmaintained` cannot fire; the UI
   and `/healthz`-style status show a "no advisory data" warning.
 - Database failure during evaluation: the request fails with 500, never
@@ -276,7 +276,7 @@ default `enabled = false`.
 1. Policies apply to remote repos only, not local.
 2. Blocked versions are marked yanked in the index and refused with 403 on
    download; they are not removed from the index.
-3. Unknown publish date means the age rules do not block.
+3. (Superseded by decision 18.)
 4. `single_version` is on by default as asked; it will block brand-new
    crates and any crate that has only one release until waived. Dry-run mode
    is available per rule.
@@ -317,14 +317,14 @@ default `enabled = false`.
     Per-request counts are not recorded.
 17. **Auth.** All new admin endpoints use the existing admin-only mechanism.
 
-## Open owner question
+## Owner decisions after review
 
-18. **Unknown publish date.** The age gate exists for the brand-new release,
-    which is exactly when crates.io's API date may be missing or slow. The
-    draft says "unknown date does not block", which lets a poisoned release
-    through if the lookup fails. Options: fetch the date synchronously with a
-    short timeout (default 3 s) and, if it still fails, either (a) allow, or
-    (b) treat the crate's first-seen time in curator as its publish date
-    (blocks for at most N days after first seen; never blocks old crates
-    forever, but can briefly block an old crate curator hasn't seen before).
-    Assistant's recommendation: synchronous lookup, then (b).
+18. **Unknown publish date (owner chose option b).** Curator first tries the
+    crates.io lookup during the request with a short timeout (default 3 s,
+    configurable). If it still has no date, it uses the crate version's
+    first-seen time in curator (`crate_versions` row creation time) as the
+    publish date for `immature`. This blocks for at most N days after first
+    sight, so a lookup failure cannot let a fresh release through. `stale`
+    does not use the first-seen fallback: with an unknown date it does not
+    block, since first-seen would only make a version look newer. The UI
+    marks decisions that used the fallback.
