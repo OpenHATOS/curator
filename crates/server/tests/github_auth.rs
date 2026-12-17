@@ -523,8 +523,8 @@ async fn methods_reflect_config(pool: PgPool) {
         }
     );
 
-    let password_only = spawn(pool.clone()).await;
-    let body: AuthMethods = reqwest::get(format!("{}{METHODS}", password_only.base))
+    let default_app = spawn(pool.clone()).await;
+    let body: AuthMethods = reqwest::get(format!("{}{METHODS}", default_app.base))
         .await
         .unwrap()
         .json()
