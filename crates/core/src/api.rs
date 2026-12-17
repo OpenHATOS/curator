@@ -164,6 +164,10 @@ pub struct TokenInfo {
     pub last_used_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    /// The GitHub login of the user who created the token, or `admin` for a
+    /// token made by the password admin.
+    #[serde(default)]
+    pub created_by: Option<String>,
 }
 
 /// Request body to create a token.
@@ -268,7 +272,21 @@ impl fmt::Debug for Login {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Me {
+    /// The bare GitHub login for a GitHub user, `admin` for the password
+    /// admin, or `token:<name>` for an API token.
     pub username: String,
+    /// `owner` or `member`.
+    pub role: String,
+    /// `github`, `password` or `token`.
+    pub kind: String,
+}
+
+/// The sign-in methods the server offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AuthMethods {
+    pub github: bool,
+    pub password: bool,
 }
 
 #[cfg(test)]

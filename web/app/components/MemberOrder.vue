@@ -8,6 +8,10 @@ const emit = defineEmits<{ saved: [repo: Repo] }>()
 const api = useApi()
 const toastError = useToastError()
 const toast = useToast()
+const { isOwner, load: loadMe } = useMe()
+
+// Members see the order but cannot change it. Every control that writes is rendered for owners only.
+onMounted(loadMe)
 
 // `order` is the only copy the user edits. Drag, the move buttons and the
 // add and remove controls all write to it.
@@ -130,6 +134,7 @@ async function save() {
         class="flex items-center gap-2 rounded-md border border-default bg-default px-3 py-2"
       >
         <UIcon
+          v-if="isOwner"
           data-handle
           name="i-lucide-grip-vertical"
           class="shrink-0 cursor-grab text-muted"
@@ -138,62 +143,68 @@ async function save() {
         <span class="w-6 shrink-0 text-sm text-muted tabular-nums">{{ index + 1 }}.</span>
         <span class="min-w-0 flex-1 break-all">{{ member }}</span>
         <span class="shrink-0 text-sm text-muted">{{ kindOf(member) }}</span>
-        <UButton
-          data-move="up"
-          icon="i-lucide-arrow-up"
-          color="neutral"
-          variant="ghost"
-          size="sm"
-          :aria-label="`Move ${member} up`"
-          :disabled="index === 0"
-          @click="move(member, -1)"
-        />
-        <UButton
-          data-move="down"
-          icon="i-lucide-arrow-down"
-          color="neutral"
-          variant="ghost"
-          size="sm"
-          :aria-label="`Move ${member} down`"
-          :disabled="index === order.length - 1"
-          @click="move(member, 1)"
-        />
-        <UButton
-          icon="i-lucide-x"
-          color="neutral"
-          variant="ghost"
-          size="sm"
-          :aria-label="`Remove ${member}`"
-          @click="remove(member)"
-        />
+        <template v-if="isOwner">
+          <UButton
+            data-move="up"
+            icon="i-lucide-arrow-up"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            :aria-label="`Move ${member} up`"
+            :disabled="index === 0"
+            @click="move(member, -1)"
+          />
+          <UButton
+            data-move="down"
+            icon="i-lucide-arrow-down"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            :aria-label="`Move ${member} down`"
+            :disabled="index === order.length - 1"
+            @click="move(member, 1)"
+          />
+          <UButton
+            icon="i-lucide-x"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            :aria-label="`Remove ${member}`"
+            @click="remove(member)"
+          />
+        </template>
       </li>
     </ol>
-    <p v-if="order.length === 0" class="text-sm text-muted">No members yet. Add one below.</p>
+    <p v-if="order.length === 0" class="text-sm text-muted">
+      {{ isOwner ? 'No members yet. Add one below.' : 'No members yet.' }}
+    </p>
 
-    <label class="flex max-w-xs flex-col gap-1.5">
-      <span class="text-sm font-medium">Add member</span>
-      <select
-        name="add_member"
-        class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
-        :disabled="candidates.length === 0"
-        @change="addMember"
-      >
-        <option value="">
-          {{ candidates.length > 0 ? 'Choose a repository' : 'No repositories left to add' }}
-        </option>
-        <option v-for="name in candidates" :key="name" :value="name">{{ name }}</option>
-      </select>
-    </label>
+    <template v-if="isOwner">
+      <label class="flex max-w-xs flex-col gap-1.5">
+        <span class="text-sm font-medium">Add member</span>
+        <select
+          name="add_member"
+          class="rounded-md border border-default bg-default px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+          :disabled="candidates.length === 0"
+          @change="addMember"
+        >
+          <option value="">
+            {{ candidates.length > 0 ? 'Choose a repository' : 'No repositories left to add' }}
+          </option>
+          <option v-for="name in candidates" :key="name" :value="name">{{ name }}</option>
+        </select>
+      </label>
 
-    <div class="flex flex-wrap gap-2">
-      <UButton label="Save" :disabled="!dirty || saving" :loading="saving" @click="save" />
-      <UButton
-        label="Reset"
-        variant="outline"
-        color="neutral"
-        :disabled="!dirty || saving"
-        @click="reset"
-      />
-    </div>
+      <div class="flex flex-wrap gap-2">
+        <UButton label="Save" :disabled="!dirty || saving" :loading="saving" @click="save" />
+        <UButton
+          label="Reset"
+          variant="outline"
+          color="neutral"
+          :disabled="!dirty || saving"
+          @click="reset"
+        />
+      </div>
+    </template>
   </div>
 </template>

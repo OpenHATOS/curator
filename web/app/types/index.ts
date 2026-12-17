@@ -5,6 +5,7 @@ import type { components } from './api'
 type Schemas = components['schemas']
 
 export type AuditEntry = Schemas['AuditEntry']
+export type AuthMethods = Schemas['AuthMethods']
 export type CrateDetail = Schemas['CrateDetail']
 export type CrateSummary = Schemas['CrateSummary']
 export type CrateVersion = Schemas['CrateVersion']

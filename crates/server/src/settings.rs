@@ -51,17 +51,25 @@ pub async fn put(pool: &PgPool, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// The public base URL from the settings or the config, without a trailing
+/// slash. `None` when neither is set. Redirect URIs are built from this and
+/// never from the `Host` header.
+#[must_use]
+pub fn configured_public_base(settings: &Settings, config: &Config) -> Option<String> {
+    settings
+        .public_url
+        .clone()
+        .or_else(|| config.public_url.as_ref().map(ToString::to_string))
+        .map(|base| base.trim_end_matches('/').to_owned())
+}
+
 /// The external base URL used in generated links, without a trailing slash.
 /// Priority: the settings `public_url`, then the config `public_url`, then
 /// `http://` plus the request's `Host` header (or `localhost` if absent).
 #[must_use]
 pub fn public_base(settings: &Settings, config: &Config, request_host: Option<&str>) -> String {
-    let base = settings
-        .public_url
-        .clone()
-        .or_else(|| config.public_url.as_ref().map(ToString::to_string))
-        .unwrap_or_else(|| format!("http://{}", request_host.unwrap_or("localhost")));
-    base.trim_end_matches('/').to_owned()
+    configured_public_base(settings, config)
+        .unwrap_or_else(|| format!("http://{}", request_host.unwrap_or("localhost")))
 }
 
 #[cfg(test)]
@@ -78,6 +86,7 @@ mod tests {
             max_publish_bytes: 1,
             upstream_timeout_secs: 1,
             admin_password: None,
+            github: None,
         }
     }
 

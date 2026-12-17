@@ -110,7 +110,19 @@ async fn forbidden_without_admin_scope(pool: PgPool) {
         Some(read_only.token),
     );
 
-    let err = reader.list_repos().await.expect_err("read scope only");
+    let reads = reader.list_repos().await;
+    assert!(reads.is_ok(), "read scope may list repos: {reads:?}");
+
+    let body = CreateRepo {
+        name: "nope".into(),
+        kind: RepoKind::Local,
+        remote: None,
+        virtual_: None,
+    };
+    let err = reader
+        .create_repo(&body)
+        .await
+        .expect_err("read scope only");
 
     assert!(matches!(err, ClientError::Forbidden), "got {err:?}");
 }

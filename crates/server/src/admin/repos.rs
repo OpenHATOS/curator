@@ -10,7 +10,10 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use curator_core::api::{CreateRepo, Repo, RepoKind, SetMembers, UpdateRepo};
+use curator_core::{
+    api::{CreateRepo, Repo, RepoKind, SetMembers, UpdateRepo},
+    scope::Scope,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use url::Url;
@@ -18,7 +21,7 @@ use url::Url;
 use super::{admin_actor, internal, is_unique_violation, repo_by_name};
 use crate::{
     audit,
-    auth::MaybePrincipal,
+    auth::{MaybePrincipal, ReadPrincipal, require},
     error::AppError,
     repos::model::{self, RepoRow, default_remote_settings, kind_str, virtual_settings_json},
     state::AppState,
@@ -46,9 +49,87 @@ fn check_upstream_url(text: &str) -> Result<(), AppError> {
     }
 }
 
-/// The admin view of a repo row. Members come in precedence order and are
-/// only listed for virtual repos.
-async fn repo_view(pool: &PgPool, row: &RepoRow) -> Result<Repo, AppError> {
+/// Strips username and password from an HTTP(S) URL. Non-HTTP or unparsable
+/// values are hidden entirely so a credential in a legacy row cannot leak.
+fn redact_url_userinfo(raw: &str) -> String {
+    match Url::parse(raw) {
+        Ok(mut url) if matches!(url.scheme(), "http" | "https") => {
+            if !url.username().is_empty() || url.password().is_some() {
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+            }
+            url.to_string()
+        }
+        _ => "<redacted>".to_owned(),
+    }
+}
+
+/// Removes HTTP(S) userinfo from any URL embedded in diagnostic text (such as
+/// pre-existing stored reqwest errors).
+pub(crate) fn scrub_url_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = find_http_scheme(rest) {
+        out.push_str(&rest[..pos]);
+        let after_scheme = &rest[pos..];
+        let scheme_len = if after_scheme.starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        let ws_end = after_scheme
+            .find(char::is_whitespace)
+            .unwrap_or(after_scheme.len());
+        let next_scheme_end = find_http_scheme(&after_scheme[scheme_len..ws_end])
+            .map_or(ws_end, |offset| scheme_len + offset);
+        let chunk_end = ws_end.min(next_scheme_end);
+        let chunk = &after_scheme[..chunk_end];
+        let candidate = chunk.trim_end_matches([':', ';', ',', '.', ')', ']', '>', '"', '\'']);
+        let suffix = &chunk[candidate.len()..];
+        if let Ok(mut url) = Url::parse(candidate)
+            && matches!(url.scheme(), "http" | "https")
+        {
+            if !url.username().is_empty() || url.password().is_some() {
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+                out.push_str(url.as_str());
+            } else {
+                out.push_str(candidate);
+            }
+        } else if let Some(scheme_end) = candidate.find("://") {
+            let authority_and_path = &candidate[scheme_end + 3..];
+            let authority_end = authority_and_path
+                .find(['/', '?', '#'])
+                .unwrap_or(authority_and_path.len());
+            if let Some(at) = authority_and_path[..authority_end].rfind('@') {
+                out.push_str(&candidate[..scheme_end + 3]);
+                out.push_str(&authority_and_path[at + 1..]);
+            } else {
+                out.push_str(candidate);
+            }
+        } else {
+            out.push_str(candidate);
+        }
+        out.push_str(suffix);
+        rest = &after_scheme[chunk_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_http_scheme(text: &str) -> Option<usize> {
+    let http = text.find("http://");
+    let https = text.find("https://");
+    match (http, https) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The API view of a repo row. Members come in precedence order and are
+/// only listed for virtual repos. Non-admin readers get credential-bearing
+/// upstream URL userinfo stripped.
+async fn repo_view(pool: &PgPool, row: &RepoRow, redact_upstream: bool) -> Result<Repo, AppError> {
     let members = if row.kind == RepoKind::Virtual {
         model::members(pool, row.id)
             .await
@@ -59,10 +140,17 @@ async fn repo_view(pool: &PgPool, row: &RepoRow) -> Result<Repo, AppError> {
     } else {
         Vec::new()
     };
+    let remote = (row.kind == RepoKind::Remote).then(|| {
+        let mut settings = row.remote_settings();
+        if redact_upstream {
+            settings.upstream_index_url = redact_url_userinfo(&settings.upstream_index_url);
+        }
+        settings
+    });
     Ok(Repo {
         name: row.name.clone(),
         kind: row.kind,
-        remote: (row.kind == RepoKind::Remote).then(|| row.remote_settings()),
+        remote,
         virtual_: (row.kind == RepoKind::Virtual).then(|| row.virtual_settings()),
         members,
         created_at: row.created_at,
@@ -140,18 +228,19 @@ async fn check_publish_target(
     responses(
         (status = 200, description = "Every repo, ordered by name", body = Vec<Repo>),
         (status = 401, description = "No credentials"),
-        (status = 403, description = "The caller lacks the admin scope"),
+        (status = 403, description = "The caller lacks the read scope"),
     )
 )]
 pub async fn list_repos(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Json<Vec<Repo>>, AppError> {
-    admin_actor(&principal)?;
+    let caller = require(&principal.0, Scope::Read)?;
+    let redact = !Scope::satisfies(&caller.scopes, Scope::Admin);
     let rows = model::list_repos(&state.pool).await.map_err(internal)?;
     let mut repos = Vec::with_capacity(rows.len());
     for row in &rows {
-        repos.push(repo_view(&state.pool, row).await?);
+        repos.push(repo_view(&state.pool, row, redact).await?);
     }
     Ok(Json(repos))
 }
@@ -201,7 +290,7 @@ pub async fn create_repo(
     .map_err(internal)?;
     Ok((
         StatusCode::CREATED,
-        Json(repo_view(&state.pool, &row).await?),
+        Json(repo_view(&state.pool, &row, false).await?),
     ))
 }
 
@@ -218,12 +307,13 @@ pub async fn create_repo(
 )]
 pub async fn show_repo(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
     Path(name): Path<String>,
 ) -> Result<Json<Repo>, AppError> {
-    admin_actor(&principal)?;
+    let caller = require(&principal.0, Scope::Read)?;
+    let redact = !Scope::satisfies(&caller.scopes, Scope::Admin);
     let row = repo_by_name(&state, &name).await?;
-    Ok(Json(repo_view(&state.pool, &row).await?))
+    Ok(Json(repo_view(&state.pool, &row, redact).await?))
 }
 
 /// `PATCH /api/v1/admin/repos/{name}`: replace the settings of the repo's kind.
@@ -300,7 +390,7 @@ pub async fn update_repo(
     .await
     .map_err(internal)?;
     let row = repo_by_name(&state, &name).await?;
-    Ok(Json(repo_view(&state.pool, &row).await?))
+    Ok(Json(repo_view(&state.pool, &row, false).await?))
 }
 
 /// `DELETE /api/v1/admin/repos/{name}`: delete a repo and its crate rows.
@@ -437,5 +527,46 @@ pub async fn set_members(
     tx.commit().await.map_err(internal)?;
 
     let row = repo_by_name(&state, &name).await?;
-    Ok(Json(repo_view(&state.pool, &row).await?))
+    Ok(Json(repo_view(&state.pool, &row, false).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrub_url_credentials;
+
+    #[test]
+    fn scrub_url_credentials_handles_legal_userinfo_punctuation() {
+        let cases = [
+            (
+                "error sending request for url (https://user:p@ss;w,rd@upstream.example/index/se/rd/serde): connection refused",
+                "error sending request for url (https://upstream.example/index/se/rd/serde): connection refused",
+            ),
+            (
+                "error sending request for url (https://user%40org:p%21ss%3A1@upstream.example:8443/index/): timeout",
+                "error sending request for url (https://upstream.example:8443/index/): timeout",
+            ),
+            (
+                "failed fetching \"http://bot:p'a)s,s!word:2@upstream.example/index/\"",
+                "failed fetching \"http://upstream.example/index/\"",
+            ),
+            (
+                "https://user:p!$&'*+,;=@upstream.example",
+                "https://upstream.example/",
+            ),
+            (
+                "error sending request for url (https://upstream.example/index/serde): 502 Bad Gateway",
+                "error sending request for url (https://upstream.example/index/serde): 502 Bad Gateway",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(scrub_url_credentials(input), expected, "input: {input}");
+        }
+
+        let malformed = scrub_url_credentials(
+            "error sending request for url (https://user:p@ss;w,rd@[::invalid/path): failed",
+        );
+        assert!(!malformed.contains("p@ss"), "{malformed}");
+        assert!(!malformed.contains("w,rd"), "{malformed}");
+        assert!(!malformed.contains("user:"), "{malformed}");
+    }
 }

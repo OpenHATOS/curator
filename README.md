@@ -13,19 +13,19 @@ just server     # runs curator-server with curator.example.toml on 127.0.0.1:808
 
 The server creates the default repositories `crates-io` (pull-through cache of
 crates.io), `private` (local) and `rust` (virtual, searches `private` first, then
-`crates-io`). It also creates the `admin` user.
+`crates-io`).
 
-The admin password comes from `admin_password` in the config file (or
-`CURATOR_ADMIN_PASSWORD`). The example config sets it to `change-me`. If neither
-is set, the server generates a password and logs it once on first start:
+The server needs a way to sign in, so it refuses to start unless one is set:
 
-```
-WARN curator_server::bootstrap: generated admin password: <password>
-```
+- `admin_password` in the config file (or `CURATOR_ADMIN_PASSWORD`). When it is
+  set, the server creates the `admin` user with this password. The example
+  config sets it to `change-me`.
+- Or a complete `[github]` section (`client_id`, `client_secret` and `org`, or
+  the matching `CURATOR_GITHUB_*` variables). A partly written section is an
+  error, and the message names the missing keys.
 
-Sign in as `admin` with that password, for example
-`POST /api/v1/auth/login`. The generated password is printed only when the
-`admin` user is created, so save it then.
+The server does not generate a password. Sign in as `admin` with
+`POST /api/v1/auth/login`.
 
 To run the container image instead:
 
@@ -49,14 +49,50 @@ container image builds it into `/app/ui`.
   static build to `web/.output/public`.
 - `just web-e2e` builds the UI, starts `curator-server` on `127.0.0.1:18090`
   with a fresh `curator_web_e2e` database, and runs the Playwright smoke test
-  in `web/e2e` against it. It needs `just db-up` and the Chromium browser from
-  `npx playwright install chromium`.
+  in `web/e2e` against it. It needs `just db-up` and the Chromium and Firefox
+  browsers from `npx playwright install chromium firefox`.
 
 Sign in as `admin`. The password is `admin_password` from the config file, or
-`CURATOR_ADMIN_PASSWORD`, which takes precedence. If neither is set, the server
-generates one and logs it on first start, as described above. The `admin` user
-is created only once. Changing the setting later does not change an existing
-admin user.
+`CURATOR_ADMIN_PASSWORD`, which takes precedence. The `admin` user is created
+only once. Changing the setting later does not change an existing admin user.
+
+## GitHub sign-in
+
+Curator can sign users in with a GitHub App and authorize them from their
+membership in one GitHub organization: org owners get full `owner` access
+(read, publish, admin), other active org members get `member` access (read
+only), and everyone else is refused. Set `public_url` (in the config file or
+in admin settings) before using GitHub sign-in.
+
+### GitHub App setup
+
+1. Org settings → Developer settings → GitHub Apps → New.
+2. Callback URL: `<public_url>/api/v1/auth/github/callback`.
+3. Turn on "Expire user authorization tokens". Do not turn on "Request user
+   authorization during installation".
+4. Webhook: off.
+5. Permissions: Organization → **Members: Read-only**. Nothing else.
+6. Install the app on the org. Generate a client secret.
+7. Put the client ID, client secret and org into curator's config.
+
+### Configuration
+
+```toml
+[github]
+client_id = "Iv23li..."              # or CURATOR_GITHUB_CLIENT_ID
+client_secret = "..."                # or CURATOR_GITHUB_CLIENT_SECRET
+org = "OpenHATOS"                    # or CURATOR_GITHUB_ORG
+# role_check_interval_secs = 3600    # or CURATOR_GITHUB_ROLE_CHECK_INTERVAL_SECS
+# outage_grace_secs = 86400          # or CURATOR_GITHUB_OUTAGE_GRACE_SECS
+# web_url = "https://github.com"     # or CURATOR_GITHUB_WEB_URL
+# api_url = "https://api.github.com" # or CURATOR_GITHUB_API_URL
+```
+
+While GitHub is unreachable, read access never expires, whereas publish and
+admin access expire `min(outage_grace_secs, 86400)` seconds (at most 24 hours;
+default 86400 seconds) after the last successful check. Curator runs as a
+single server process; single-flight role checks and GitHub refresh-token
+rotation rely on one process.
 
 ## Cargo setup
 
@@ -135,22 +171,29 @@ The MCP tools are read-only by default. Add `"--allow-writes"` to the server's
 `args` to register the write tools, such as `set_virtual_members` and
 `set_yank_override`. Without that flag they are not registered at all.
 
-The MCP server's token is an admin token. Every tool calls the admin API, and a
-read-scoped token cannot use it. So `--allow-writes` is the only write guard
-the MCP server has: the token itself can still change things through the API.
-Give the MCP server its own token, and revoke it when it is no longer needed.
+Read-scoped tokens work for the repository, crate, resolution, and stats tools
+(`list_repositories`, `get_repository`, `search_crates`, `crate_detail`,
+`resolve_crate`, and `stats`), whose server routes require `read`. The
+`audit_log` tool and the write tools enabled by `--allow-writes` call server
+routes that require `admin` scope. When using an `admin` token, `--allow-writes`
+is only a client-side guard: the token itself can still change things through
+the API. Give the MCP server its own token with the narrowest scope it needs,
+and revoke it when it is no longer needed.
 
 ## Public URL behind a TLS reverse proxy
 
 When Curator runs behind a TLS reverse proxy, set `public_url` to the address
 clients use, for example `https://registry.example.com/`. Set it in the config
-file, or in the admin settings. It controls three things:
+file, or in the admin settings. It controls four things:
 
 - the `dl` and `api` URLs in `config.json`, which cargo follows for downloads
   and the API;
 - the login URL in the `WWW-Authenticate` challenge that cargo shows;
 - the session cookie's `Secure` flag, which is set when the base URL starts
-  with `https://`.
+  with `https://`;
+- the GitHub App OAuth callback URI (`<public_url>/api/v1/auth/github/callback`),
+  which requires `public_url` to be configured explicitly (it is never derived
+  from the `Host` header).
 
 Without `public_url`, the base URL is built from the request's `Host` header
 over `http://`. Cargo then gets plain HTTP URLs, and the session cookie is not

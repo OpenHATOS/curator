@@ -250,6 +250,7 @@ async fn stale_not_found_trusted_during_outage(pool: PgPool) {
         max_publish_bytes: 10 * 1024 * 1024,
         upstream_timeout_secs: 5,
         admin_password: None,
+        github: None,
     };
     let state = AppState::new(pool.clone(), config).expect("state");
     let repo: RepoRow = create_repo(
@@ -476,7 +477,7 @@ async fn remote_yank_requires_admin(pool: PgPool) {
     let upstream = MockServer::start().await;
     let app = spawn(pool.clone()).await;
     create_mirror(&pool, settings(&upstream, 600, 300, true)).await;
-    let (_, publish_token) = tokens::create(&pool, "pusher", &[Scope::Publish], None)
+    let (_, publish_token) = tokens::create(&pool, None, "pusher", &[Scope::Publish], None)
         .await
         .expect("publish token");
 

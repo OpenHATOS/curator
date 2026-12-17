@@ -31,10 +31,10 @@ fn login_body(password: &str) -> Login {
 #[sqlx::test]
 async fn token_scopes_enforced(pool: PgPool) {
     let app = common::spawn(pool.clone()).await;
-    let (_, read_token) = tokens::create(&pool, "reader", &[Scope::Read], None)
+    let (_, read_token) = tokens::create(&pool, None, "reader", &[Scope::Read], None)
         .await
         .unwrap();
-    let (_, publish_token) = tokens::create(&pool, "publisher", &[Scope::Publish], None)
+    let (_, publish_token) = tokens::create(&pool, None, "publisher", &[Scope::Publish], None)
         .await
         .unwrap();
     let c = reqwest::Client::new();
@@ -76,7 +76,7 @@ async fn raw_token_without_bearer_prefix_accepted(pool: PgPool) {
 #[sqlx::test]
 async fn revoked_token_rejected(pool: PgPool) {
     let app = common::spawn(pool.clone()).await;
-    let (info, token) = tokens::create(&pool, "gone", &[Scope::Admin], None)
+    let (info, token) = tokens::create(&pool, None, "gone", &[Scope::Admin], None)
         .await
         .unwrap();
     let c = reqwest::Client::new();
@@ -85,7 +85,7 @@ async fn revoked_token_rejected(pool: PgPool) {
     let r = c.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(r.status(), 200);
 
-    assert!(tokens::revoke(&pool, info.id).await.unwrap());
+    assert!(tokens::revoke(&pool, info.id, None).await.unwrap());
     let r = c.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(r.status(), 401);
 }
@@ -98,6 +98,7 @@ async fn expired_token_rejected(pool: PgPool) {
 
     let (_, expired) = tokens::create(
         &pool,
+        None,
         "old",
         &[Scope::Admin],
         Some(Utc::now() - ChronoDuration::minutes(1)),
@@ -109,6 +110,7 @@ async fn expired_token_rejected(pool: PgPool) {
 
     let (_, valid) = tokens::create(
         &pool,
+        None,
         "new",
         &[Scope::Admin],
         Some(Utc::now() + ChronoDuration::minutes(10)),
@@ -272,7 +274,7 @@ async fn session_cookie_is_secure_on_https_base(pool: PgPool) {
 #[sqlx::test]
 async fn me_works_with_token(pool: PgPool) {
     let app = common::spawn(pool.clone()).await;
-    let (_, token) = tokens::create(&pool, "ci", &[Scope::Read], None)
+    let (_, token) = tokens::create(&pool, None, "ci", &[Scope::Read], None)
         .await
         .unwrap();
     let c = reqwest::Client::new();
@@ -295,7 +297,7 @@ async fn me_works_with_token(pool: PgPool) {
 #[sqlx::test]
 async fn last_used_updated_at_most_once_a_minute(pool: PgPool) {
     let _app = common::spawn(pool.clone()).await;
-    let (info, token) = tokens::create(&pool, "usage", &[Scope::Read], None)
+    let (info, token) = tokens::create(&pool, None, "usage", &[Scope::Read], None)
         .await
         .unwrap();
     assert!(info.last_used_at.is_none());
@@ -334,6 +336,7 @@ async fn require_read_follows_setting(pool: PgPool) {
         max_publish_bytes: 1,
         upstream_timeout_secs: 1,
         admin_password: None,
+        github: None,
     };
     let state = AppState::new(pool.clone(), config).unwrap();
     let anonymous = MaybePrincipal(None);

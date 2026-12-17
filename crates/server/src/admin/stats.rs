@@ -8,8 +8,8 @@ use chrono::{DateTime, Utc};
 use curator_core::api::{Stats, UpstreamHealth};
 use sqlx::PgPool;
 
-use super::{admin_actor, internal};
-use crate::{auth::MaybePrincipal, error::AppError, state::AppState};
+use super::{internal, reader};
+use crate::{auth::ReadPrincipal, error::AppError, state::AppState};
 
 /// Counts, plus one upstream entry per remote repo taken from its most recent
 /// index-state row. A remote repo with no rows yet is healthy and unchecked.
@@ -19,14 +19,14 @@ use crate::{auth::MaybePrincipal, error::AppError, state::AppState};
     tag = "stats",
     responses(
         (status = 200, description = "Counts and upstream health", body = Stats),
-        (status = 403, description = "The caller lacks the admin scope"),
+        (status = 403, description = "The caller lacks the read scope"),
     )
 )]
 pub async fn stats(
     State(state): State<AppState>,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Json<Stats>, AppError> {
-    admin_actor(&principal)?;
+    reader(&principal)?;
     let pool = &state.pool;
     Ok(Json(Stats {
         repos: count(pool, "SELECT count(*) FROM repositories").await?,
@@ -73,7 +73,7 @@ async fn upstreams(pool: &PgPool) -> Result<Vec<UpstreamHealth>, AppError> {
             |(repo, status, last_error, last_checked_at)| UpstreamHealth {
                 repo,
                 ok: status.as_deref() != Some("error"),
-                last_error,
+                last_error: last_error.map(|err| super::repos::scrub_url_credentials(&err)),
                 last_checked_at,
             },
         )

@@ -3,7 +3,15 @@ import type { CreateRepo, Repo, UpdateRepo } from '~/types'
 
 const api = useApi()
 const toastError = useToastError()
+const { isOwner, load: loadMe } = useMe()
 const pending = ref(false)
+
+onMounted(async () => {
+  await loadMe()
+  if (!isOwner.value) {
+    await navigateTo('/repos')
+  }
+})
 
 async function create(payload: CreateRepo | UpdateRepo) {
   pending.value = true
@@ -19,7 +27,7 @@ async function create(payload: CreateRepo | UpdateRepo) {
 </script>
 
 <template>
-  <div class="flex max-w-xl flex-col gap-6">
+  <div v-if="isOwner" class="flex max-w-xl flex-col gap-6">
     <div>
       <NuxtLink to="/repos" class="text-sm text-muted hover:underline">← Repositories</NuxtLink>
       <h1 class="mt-2 text-2xl font-semibold">New repository</h1>

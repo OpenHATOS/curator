@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { ApiError } from '~/composables/useApi'
 import type { Repo, Settings } from '~/types'
 
 const api = useApi()
 const toastError = useToastError()
 const toast = useToast()
+const { isOwner, load: loadMe } = useMe()
 
 const DEFAULT_REPO = 'rust'
 const REGISTRY_NAME = /^[A-Za-z0-9_-]+$/
@@ -15,20 +17,33 @@ const publicUrl = ref<string | null>(null)
 const loading = ref(true)
 const failed = ref(false)
 
+async function loadSettingsIfOwner(): Promise<Settings | null> {
+  if (!isOwner.value) return null
+  try {
+    return await api.get<Settings>('/api/v1/admin/settings')
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 403 && !isOwner.value)) {
+      toastError(err)
+    }
+    return null
+  }
+}
+
 async function load() {
   loading.value = true
   failed.value = false
   try {
+    await loadMe()
     const [repos, settings] = await Promise.all([
       api.get<Repo[]>('/api/v1/admin/repos'),
-      api.get<Settings>('/api/v1/admin/settings'),
+      loadSettingsIfOwner(),
     ])
     virtualRepos.value = repos.filter((repo) => repo.kind === 'virtual').map((repo) => repo.name)
     // Keep the default when it exists, otherwise use the first virtual repo.
     if (!virtualRepos.value.includes(virtualRepo.value) && virtualRepos.value.length > 0) {
       virtualRepo.value = virtualRepos.value[0]!
     }
-    publicUrl.value = settings.public_url || null
+    publicUrl.value = settings?.public_url || null
   } catch (err) {
     failed.value = true
     toastError(err)

@@ -1,17 +1,15 @@
-import type { Me } from '~/types'
+import { ApiError } from '~/composables/useApi'
 import { isLoginPath } from '~/utils/loginPath'
 
 export default defineNuxtRouteMiddleware(async (to) => {
   if (isLoginPath(to.path)) return
 
-  const me = useState<Me | null>('me', () => null)
-  if (me.value) return
-
+  const { refresh } = useMe()
   try {
-    me.value = await useApi().get<Me>('/api/v1/auth/me')
+    await refresh()
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      return navigateTo(`/login?next=${encodeURIComponent(to.fullPath)}`)
+      return navigateTo(`/login?reason=expired&next=${encodeURIComponent(to.fullPath)}`)
     }
     throw err
   }

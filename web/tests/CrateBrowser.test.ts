@@ -24,7 +24,7 @@ const repos: Repo[] = [
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function registerBrowserEndpoints(queries: Record<string, string>[]) {
-  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
   registerEndpoint('/api/v1/admin/repos', () => repos)
   registerEndpoint('/api/v1/admin/crates', (event) => {
     queries.push(getQuery(event) as Record<string, string>)
@@ -64,7 +64,7 @@ describe('crate browser', () => {
   })
 
   it('shows_an_error_line_when_the_load_fails', async () => {
-    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+    registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
     registerEndpoint('/api/v1/admin/repos', () => repos)
     registerEndpoint('/api/v1/admin/crates', (event) => {
       setResponseStatus(event, 500)

@@ -1,7 +1,8 @@
-//! `curator login`: signs in with a password, creates an admin token named for
-//! this machine, and saves the URL and token to the config file.
+//! `curator login`: saves the URL and an API token to the config file. With
+//! `--token`, it verifies that token and saves it. Otherwise it signs in with
+//! a password, creates an admin token named for this machine, and saves that.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Args as ClapArgs;
 use curator_client::{Client, ClientError};
 use curator_core::{api::CreateToken, scope::Scope};
@@ -15,7 +16,33 @@ pub struct Args {
     username: String,
 }
 
-pub async fn run(ctx: &Ctx, args: &Args) -> Result<()> {
+pub async fn run(ctx: &Ctx, args: &Args, token: Option<&str>) -> Result<()> {
+    match token {
+        Some(token) => login_with_token(ctx, token).await,
+        None => login_with_password(ctx, args).await,
+    }
+}
+
+/// Checks the token with the server, then saves it. A rejected token writes nothing.
+async fn login_with_token(ctx: &Ctx, token: &str) -> Result<()> {
+    let client = Client::new(ctx.url.clone(), Some(token.to_owned()));
+    client.me().await.map_err(|err| match err {
+        ClientError::Unauthorized => anyhow!("invalid token"),
+        ClientError::Forbidden => anyhow!("token has no active access"),
+        other => other.into(),
+    })?;
+    curator_client::config::save(&ctx.url, Some(token))?;
+    println!("logged in to {}", ctx.url);
+    Ok(())
+}
+
+async fn login_with_password(ctx: &Ctx, args: &Args) -> Result<()> {
+    if !ctx.client.methods().await?.password {
+        bail!(
+            "password login is disabled. Create a token in the web UI and run \
+             `curator login --token <token>`."
+        );
+    }
     let password = password()?;
     let cookie = curator_client::login(ctx.url.clone(), &args.username, &password)
         .await

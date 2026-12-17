@@ -14,6 +14,7 @@ pub async fn status(ctx: &Ctx) -> Result<()> {
     }
     println!("url:       {}", ctx.url);
     println!("user:      {}", me.username);
+    println!("role: {}", me.role);
     print_stats(&stats);
     Ok(())
 }

@@ -65,7 +65,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 beforeEach(() => {
   navigateTo.mockClear()
-  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin' }))
+  registerEndpoint('/api/v1/auth/me', () => ({ username: 'admin', kind: 'password', role: 'owner' }))
 })
 
 const mounted: { unmount: () => void }[] = []

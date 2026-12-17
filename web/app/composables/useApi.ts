@@ -41,7 +41,8 @@ function detailFrom(data: unknown, fallback: string): string {
 
 /**
  * The single entry point for calls to the curator API. Sends the session
- * cookie, redirects to /login on a 401 and throws ApiError for every failure.
+ * cookie, sends a 401 to /login with reason=expired and throws ApiError for
+ * every failure.
  */
 export function useApi() {
   const route = useRoute()
@@ -62,7 +63,24 @@ export function useApi() {
         detailFrom(fetchError.data, fetchError.message ?? 'Request failed'),
       )
       if (status === 401 && !NO_REDIRECT_ON_401.has(path) && !isLoginPath(route.path)) {
-        await navigateTo(`/login?next=${encodeURIComponent(route.fullPath)}`)
+        // The cached user belongs to the ended session, so it is dropped before the redirect.
+        useMe().clear()
+        await navigateTo(`/login?reason=expired&next=${encodeURIComponent(route.fullPath)}`)
+      } else if (status === 403 && path !== '/api/v1/auth/me') {
+        // Refresh cached identity so obsolete owner controls disappear on demotion or outage cap.
+        const { me, refresh } = useMe()
+        try {
+          await refresh()
+        } catch (refreshErr) {
+          if (
+            refreshErr instanceof ApiError &&
+            refreshErr.status === 401 &&
+            me.value === null &&
+            !isLoginPath(route.path)
+          ) {
+            await navigateTo(`/login?reason=expired&next=${encodeURIComponent(route.fullPath)}`)
+          }
+        }
       }
       throw apiError
     }

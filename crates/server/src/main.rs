@@ -25,5 +25,6 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let args = Args::parse();
     let config = Config::load(args.config.as_deref())?;
+    config.validate()?;
     curator_server::run(config).await
 }

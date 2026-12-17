@@ -15,7 +15,7 @@ use sqlx::PgPool;
 
 use super::{repo_named, require_read_cargo, settings_and_base};
 use crate::{
-    auth::MaybePrincipal,
+    auth::ReadPrincipal,
     error::AppError,
     repos::model::{self, RepoRow},
     state::AppState,
@@ -35,7 +35,7 @@ pub async fn search(
     Path(repo_name): Path<String>,
     Query(params): Query<SearchParams>,
     headers: HeaderMap,
-    principal: MaybePrincipal,
+    principal: ReadPrincipal,
 ) -> Result<Json<Value>, AppError> {
     let (settings, base) = settings_and_base(&state, &headers).await?;
     require_read_cargo(&settings, &principal, &base)?;
