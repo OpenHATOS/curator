@@ -171,6 +171,10 @@ async fn spawn_inner(
         advisory_sync_interval_secs: 0,
         crates_io_api_url: None,
         publish_date_timeout_secs: 3,
+        // No pacing in tests, so lookups run back to back. Tests that need the
+        // gate's spacing or breaker set their own values.
+        publish_date_min_interval_ms: 0,
+        crates_io_user_agent: "curator".into(),
         admin_password: Some("test-pass".into()),
         github: None,
     };

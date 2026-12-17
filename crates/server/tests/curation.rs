@@ -2502,3 +2502,95 @@ async fn revalidation_304_fills_dates_that_were_missing(pool: PgPool) {
         ]
     );
 }
+
+/// How many requests the mock API got for `path`.
+async fn api_requests_for(api: &MockServer, request_path: &str) -> usize {
+    api.received_requests()
+        .await
+        .expect("request recording is on")
+        .iter()
+        .filter(|request| request.url.path() == request_path)
+        .count()
+}
+
+#[sqlx::test]
+async fn throttled_api_opens_breaker_and_skips_the_next_lookup(pool: PgPool) {
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/serde"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1"))
+        .expect(1)
+        .mount(&api)
+        .await;
+    let app = testing::spawn_with(pool, |config| {
+        config.crates_io_api_url = Some(api_base(&api));
+    })
+    .await;
+    cache_undated_crate(&app.pool, "serde", &["1.0.0"]).await;
+    cache_undated_crate(&app.pool, "tokio", &["1.0.0"]).await;
+    let repo = crates_io(&app.pool).await;
+
+    dates::ensure_dates(&app.state, &repo, "serde")
+        .await
+        .expect("a throttled lookup is logged, not returned");
+    dates::ensure_dates(&app.state, &repo, "tokio")
+        .await
+        .expect("a skipped lookup returns Ok");
+
+    assert_eq!(api_requests_for(&api, "/api/v1/crates/tokio").await, 0);
+    assert_eq!(
+        published(&app.pool, "tokio").await,
+        vec![("1.0.0".to_owned(), None, None)]
+    );
+
+    // The window is one second. Once it has passed, lookups run again.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/tokio"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "versions": [{"num": "1.0.0", "created_at": "2024-01-01T00:00:00.000000+00:00"}]
+        })))
+        .expect(1)
+        .mount(&api)
+        .await;
+    dates::ensure_dates(&app.state, &repo, "tokio")
+        .await
+        .expect("lookup after the window");
+
+    api.verify().await;
+    assert_eq!(
+        published(&app.pool, "tokio").await,
+        vec![(
+            "1.0.0".to_owned(),
+            Some("2024-01-01T00:00:00Z".parse().expect("date")),
+            Some("crates_io".to_owned())
+        )]
+    );
+}
+
+#[sqlx::test]
+async fn crates_io_user_agent_comes_from_config(pool: PgPool) {
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/serde"))
+        .and(header("user-agent", "curator-test-contact"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "versions": [{"num": "1.0.0", "created_at": "2024-01-01T00:00:00.000000+00:00"}]
+        })))
+        .expect(1)
+        .mount(&api)
+        .await;
+    let app = testing::spawn_with(pool, |config| {
+        config.crates_io_api_url = Some(api_base(&api));
+        config.crates_io_user_agent = "curator-test-contact".into();
+    })
+    .await;
+    cache_undated_crate(&app.pool, "serde", &["1.0.0"]).await;
+
+    dates::ensure_dates(&app.state, &crates_io(&app.pool).await, "serde")
+        .await
+        .expect("lookup");
+
+    api.verify().await;
+    assert!(published(&app.pool, "serde").await[0].1.is_some());
+}

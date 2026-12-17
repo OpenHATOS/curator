@@ -164,6 +164,8 @@ fn state_for(pool: &PgPool) -> AppState {
         advisory_sync_interval_secs: 0,
         crates_io_api_url: None,
         publish_date_timeout_secs: 3,
+        publish_date_min_interval_ms: 0,
+        crates_io_user_agent: "curator".into(),
         admin_password: None,
         github: None,
     };

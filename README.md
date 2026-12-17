@@ -172,12 +172,15 @@ advisories, and enforcement continues on them. The config keys are:
 # advisory_sync_interval_secs = 21600   # or CURATOR_ADVISORY_SYNC_INTERVAL_SECS
 # crates_io_api_url = "https://crates.io"  # used for publish dates
 # publish_date_timeout_secs = 3            # per crate lookup
+# publish_date_min_interval_ms = 1000     # lookups never overlap; at least this far apart
+# crates_io_user_agent = "curator"         # add contact details if you run a public mirror
 ```
 
 `crates_io_api_url` is used for publish dates, which the sparse index does not
 carry. The lookup runs for crates.io upstreams, or whenever this key is set. If
-a lookup fails or times out, the date stays unknown and the rules above say what
-they do without it.
+a lookup fails or times out, the date stays unknown, and the rules above say what
+they do without it. A 429, a 5xx or a timeout also pauses every lookup for the
+`Retry-After` the API gives (60 s when it gives none, at most 600 s).
 
 **What a blocked build looks like.** The server answers `403 Forbidden`, with
 the reasons in the body and the rule names in the `X-Curator-Policy` header:

@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use crate::{
     blob::{BlobStore, FsBlobStore},
     config::Config,
+    curation::dates::DateGate,
     github::{self, crypto::Sealer},
     repos::{singleflight::SingleFlight, upstream::Upstream},
 };
@@ -66,6 +67,8 @@ pub struct AppState {
     pub role_checks: SingleFlight,
     /// Runs one advisory sync at a time; concurrent triggers share the run.
     pub advisory_sync: SingleFlight,
+    /// Paces the crates.io publish-date lookups for the whole process.
+    pub date_gate: Arc<DateGate>,
     pub blobs: Arc<dyn BlobStore>,
     /// The GitHub App client. `Some` exactly when `[github]` is enabled.
     pub github: Option<github::Client>,
@@ -101,6 +104,7 @@ impl AppState {
             singleflight: SingleFlight::default(),
             role_checks: SingleFlight::default(),
             advisory_sync: SingleFlight::default(),
+            date_gate: Arc::default(),
             blobs,
             github,
             sealer,

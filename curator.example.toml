@@ -11,6 +11,8 @@ upstream_timeout_secs = 30
 # advisory_sync_interval_secs = 21600
 # crates_io_api_url = "https://crates.io"
 # publish_date_timeout_secs = 3
+# publish_date_min_interval_ms = 1000
+# crates_io_user_agent = "curator"
 # Required unless the [github] sign-in is fully configured. The server refuses to
 # start without one of the two.
 admin_password = "change-me"

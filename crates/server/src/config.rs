@@ -22,6 +22,8 @@ const DEFAULT_ADVISORY_DB_URL: &str =
     "https://codeload.github.com/rustsec/advisory-db/tar.gz/refs/heads/main";
 const DEFAULT_ADVISORY_SYNC_INTERVAL_SECS: u64 = 21600;
 const DEFAULT_PUBLISH_DATE_TIMEOUT_SECS: u64 = 3;
+const DEFAULT_PUBLISH_DATE_MIN_INTERVAL_MS: u64 = 1000;
+const DEFAULT_CRATES_IO_USER_AGENT: &str = "curator";
 /// The number of keys that must all be set for GitHub sign-in.
 const GITHUB_LOGIN_KEYS: usize = 3;
 
@@ -54,6 +56,14 @@ pub struct Config {
     /// How long one publish-date lookup may take before it is abandoned.
     #[serde(default = "default_publish_date_timeout_secs")]
     pub publish_date_timeout_secs: u64,
+    /// Minimum milliseconds between the starts of two publish-date lookups.
+    /// Lookups never overlap. Tests set `0`.
+    #[serde(default = "default_publish_date_min_interval_ms")]
+    pub publish_date_min_interval_ms: u64,
+    /// The User-Agent sent to the crates.io API. Its crawler policy asks for
+    /// identifying contact details here.
+    #[serde(default = "default_crates_io_user_agent")]
+    pub crates_io_user_agent: String,
     #[serde(default)]
     pub admin_password: Option<String>,
     #[serde(default)]
@@ -192,6 +202,11 @@ impl fmt::Debug for Config {
             .field("crates_io_api_url", &self.crates_io_api_url)
             .field("publish_date_timeout_secs", &self.publish_date_timeout_secs)
             .field(
+                "publish_date_min_interval_ms",
+                &self.publish_date_min_interval_ms,
+            )
+            .field("crates_io_user_agent", &self.crates_io_user_agent)
+            .field(
                 "admin_password",
                 &self.admin_password.as_ref().map(|_| "<redacted>"),
             )
@@ -243,6 +258,14 @@ fn default_advisory_sync_interval_secs() -> u64 {
 
 fn default_publish_date_timeout_secs() -> u64 {
     DEFAULT_PUBLISH_DATE_TIMEOUT_SECS
+}
+
+fn default_publish_date_min_interval_ms() -> u64 {
+    DEFAULT_PUBLISH_DATE_MIN_INTERVAL_MS
+}
+
+fn default_crates_io_user_agent() -> String {
+    DEFAULT_CRATES_IO_USER_AGENT.to_owned()
 }
 
 fn default_role_check_interval_secs() -> u64 {
@@ -345,6 +368,8 @@ mod tests {
             advisory_sync_interval_secs: DEFAULT_ADVISORY_SYNC_INTERVAL_SECS,
             crates_io_api_url: None,
             publish_date_timeout_secs: DEFAULT_PUBLISH_DATE_TIMEOUT_SECS,
+            publish_date_min_interval_ms: DEFAULT_PUBLISH_DATE_MIN_INTERVAL_MS,
+            crates_io_user_agent: DEFAULT_CRATES_IO_USER_AGENT.to_owned(),
             admin_password: admin_password.map(str::to_owned),
             github: None,
         }
