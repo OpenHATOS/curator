@@ -523,8 +523,8 @@ async fn methods_reflect_config(pool: PgPool) {
         }
     );
 
-    let password = spawn(pool.clone()).await;
-    let body: AuthMethods = reqwest::get(format!("{}{METHODS}", password.base))
+    let default_app = spawn(pool.clone()).await;
+    let body: AuthMethods = reqwest::get(format!("{}{METHODS}", default_app.base))
         .await
         .unwrap()
         .json()
@@ -1377,7 +1377,7 @@ async fn stats_and_index_backoff_scrub_legacy_userinfo_with_legal_punctuation(po
     for secret in ["user:", "p@ss", "w,rd"] {
         assert!(
             !stats_text.contains(secret),
-            "stats leaked {secret}: {stats_text}"
+            "stats leaked a credential fragment"
         );
     }
 
@@ -1393,7 +1393,7 @@ async fn stats_and_index_backoff_scrub_legacy_userinfo_with_legal_punctuation(po
     for secret in ["user:", "p@ss", "w,rd"] {
         assert!(
             !index_body.contains(secret),
-            "index backoff leaked {secret}: {index_body}"
+            "index backoff leaked a credential fragment"
         );
     }
     assert!(
