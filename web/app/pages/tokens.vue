@@ -141,10 +141,13 @@ async function revoke() {
   }
 }
 
-function scopeColor(scope: Scope): 'neutral' | 'success' | 'warning' {
+function scopeColor(scope: Scope): 'neutral' | 'success' {
   if (scope === 'publish') return 'success'
-  if (scope === 'admin') return 'warning'
   return 'neutral'
+}
+
+function scopeVariant(scope: Scope): 'solid' | 'subtle' {
+  return scope === 'admin' ? 'solid' : 'subtle'
 }
 </script>
 
@@ -192,7 +195,7 @@ function scopeColor(scope: Scope): 'neutral' | 'success' | 'warning' {
                   :key="scope"
                   :label="scope"
                   :color="scopeColor(scope)"
-                  variant="subtle"
+                  :variant="scopeVariant(scope)"
                 />
               </div>
             </td>
@@ -234,7 +237,10 @@ function scopeColor(scope: Scope): 'neutral' | 'success' | 'warning' {
             <code class="min-w-0 flex-1 break-all rounded-md border border-[#2c3b4f] bg-[#0f1722] px-3 py-2 font-mono text-sm text-[#f1f4f7]">{{ created.token }}</code>
             <UButton label="Copy" icon="i-lucide-copy" variant="outline" color="neutral" @click="copyToken" />
           </div>
-          <p class="text-sm font-medium text-[#d9a441]">This token won't be shown again.</p>
+          <p class="flex items-center gap-2 text-sm font-medium text-[var(--ui-text-highlighted)]">
+            <UIcon name="i-lucide-info" class="size-4 shrink-0" aria-hidden="true" />
+            <span>This token won't be shown again.</span>
+          </p>
         </div>
 
         <form v-else id="create-token" class="flex flex-col gap-5" novalidate @submit.prevent="create">
