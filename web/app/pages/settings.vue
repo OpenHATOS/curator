@@ -74,12 +74,17 @@ async function save() {
 
 <template>
   <div class="flex max-w-2xl flex-col gap-6">
-    <h1 class="text-2xl font-semibold">Settings</h1>
+    <div>
+      <h1>Settings</h1>
+      <p class="mt-1 text-sm text-[#8c9aa9]">
+        Runtime server address and read authentication policy.
+      </p>
+    </div>
 
-    <p v-if="loading" class="text-muted">Loading…</p>
-    <p v-else-if="failed" class="text-error">The settings could not be loaded.</p>
+    <p v-if="loading" class="text-sm text-[#8c9aa9]">Loading…</p>
+    <p v-else-if="failed" class="text-sm text-[#f06b6b]">The settings could not be loaded.</p>
 
-    <form v-else class="flex flex-col gap-6" novalidate @submit.prevent="save">
+    <form v-else class="flex flex-col gap-6 rounded-md border border-[#253244] bg-[#121b27] p-5" novalidate @submit.prevent="save">
       <UFormField
         label="Public URL"
         name="public_url"
@@ -96,25 +101,30 @@ async function save() {
           autocomplete="off"
           spellcheck="false"
         />
-        <p class="mt-2 text-sm text-muted">
+        <p class="mt-2 text-xs text-[#8c9aa9]">
           If you use GitHub sign-in, update the GitHub App's callback URL when you change this.
         </p>
       </UFormField>
 
-      <div class="flex flex-col gap-3">
+      <div class="flex flex-col gap-3 border-t border-[#253244] pt-5">
         <USwitch
           v-model="requireAuth"
           name="require_auth_for_read"
           label="Require a token to read"
           description="Crate downloads and index requests need a read token."
         />
-        <UAlert
+        <div
           v-if="!requireAuth"
-          color="warning"
-          variant="subtle"
-          icon="i-lucide-triangle-alert"
-          :description="READ_WARNING"
-        />
+          role="status"
+          class="flex items-start gap-3 rounded-[2px] border border-[#d9a441]/35 bg-[#1f2c3c] px-4 py-3 text-sm text-[#e8ecf0]"
+        >
+          <UIcon
+            name="i-lucide-triangle-alert"
+            class="mt-0.5 size-4 shrink-0 text-[#d9a441]"
+            aria-hidden="true"
+          />
+          <span>{{ READ_WARNING }}</span>
+        </div>
       </div>
 
       <div>

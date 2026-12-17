@@ -169,14 +169,17 @@ describe('member view', () => {
     mounted.push(wrapper)
 
     await waitForSignedIn()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Role: member'))
+    await vi.waitFor(() => {
+      const badge = wrapper.get('[data-testid="identity-badge"]').text()
+      expect(badge).toContain('octocat')
+      expect(badge).toContain('member')
+    })
 
     const labels = wrapper.findAll('nav a').map((link) => link.text())
     expect(labels).toContain('Tokens')
     expect(labels).toContain('Repositories')
-    expect(labels).not.toContain('Audit')
+    expect(labels).not.toContain('Audit log')
     expect(labels).not.toContain('Settings')
-    expect(wrapper.text()).toContain('Signed in as octocat')
   })
 
   it('member_token_scope_read_only', async () => {
@@ -297,8 +300,12 @@ describe('member view', () => {
       slots: { default: () => 'page body' },
     })
     mounted.push(layout)
-    await vi.waitFor(() => expect(layout.text()).toContain('Role: owner'))
-    expect(layout.findAll('nav a').map((link) => link.text())).toContain('Audit')
+    await vi.waitFor(() => {
+      const badge = layout.get('[data-testid="identity-badge"]').text()
+      expect(badge).toContain('octo')
+      expect(badge).toContain('owner')
+    })
+    expect(layout.findAll('nav a').map((link) => link.text())).toContain('Audit log')
 
     // Demote on the server while the SPA still caches `owner`.
     currentMe = { username: 'octo', kind: 'github', role: 'member' }
@@ -308,8 +315,8 @@ describe('member view', () => {
     const setup = await mountSuspended(SetupPage, { route: '/setup' })
     mounted.push(setup)
     await vi.waitFor(() => expect(setup.text()).toContain('[registries.curator]'))
-    await vi.waitFor(() => expect(layout.text()).toContain('Role: member'))
-    expect(layout.findAll('nav a').map((link) => link.text())).not.toContain('Audit')
+    await vi.waitFor(() => expect(layout.get('[data-testid="identity-badge"]').text()).toContain('member'))
+    expect(layout.findAll('nav a').map((link) => link.text())).not.toContain('Audit log')
     expect(layout.findAll('nav a').map((link) => link.text())).not.toContain('Settings')
 
     // Reset cache to stale `owner` to exercise Dashboard hitting 403 on audit.

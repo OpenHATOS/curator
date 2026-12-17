@@ -28,7 +28,7 @@ async function signIn(page: Page) {
   await page.getByLabel('Username').fill('admin')
   await page.getByLabel('Password').fill(ADMIN_PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
 }
 
 test('admin smoke: dashboard, precedence, setup, logout', async ({ page, baseURL }) => {
@@ -42,11 +42,12 @@ test('admin smoke: dashboard, precedence, setup, logout', async ({ page, baseURL
 
   await signIn(page)
 
-  // Dashboard: the bootstrapped crates-io, private and rust repos.
+  // Overview: the bootstrapped crates-io, private and rust repos.
   await page.goto('/')
-  await expect(
-    page.getByText('Repositories', { exact: true }).locator('xpath=following-sibling::p[1]'),
-  ).toHaveText('3')
+  await expect(page.getByTestId('inventory-summary')).toContainText('3 repositories')
+  await expect(page.getByTestId('repo-labels')).toContainText('private')
+  await expect(page.getByTestId('repo-labels')).toContainText('crates-io')
+  await expect(page.getByTestId('repo-labels')).toContainText('rust')
 
   // Move crates-io above private with the move button, which warns, then save.
   await page.goto('/repos/rust')
@@ -78,7 +79,7 @@ test('admin smoke: dashboard, precedence, setup, logout', async ({ page, baseURL
   await expect.poll(() => memberOrder(page)).toEqual(['private', 'crates-io'])
 
   // Setup: the generated cargo config names the curator replacement.
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Setup' }).click()
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Cargo setup' }).click()
   await expect(page.locator('pre code').filter({ hasText: 'replace-with = "curator"' })).toBeVisible()
 
   // Logout: the protected route sends the user back to the login page.
@@ -134,23 +135,55 @@ test('github sign-in', async ({ page, baseURL }) => {
   const rootNavRequest = await rootNavPromise
   expect(rootNavRequest.redirectedFrom()).toBeNull()
 
-  // The very first dashboard load after the callback must be authenticated.
+  // The very first overview load after the callback must be authenticated.
   const firstMeResponse = await firstMePromise
   expect(firstMeResponse.status()).toBe(200)
   await expect(page).toHaveURL('/')
-  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
-  await expect(page.getByText('Signed in as stub-owner', { exact: true })).toBeVisible()
-  await expect(page.getByText('Role: owner', { exact: true })).toBeVisible()
-  await expect(
-    page.getByText('Repositories', { exact: true }).locator('xpath=following-sibling::p[1]'),
-  ).toHaveText('3')
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+  await expect(page.getByTestId('identity-badge')).toContainText('stub-owner')
+  await expect(page.getByTestId('identity-badge')).toContainText('owner')
+  await expect(page.getByTestId('inventory-summary')).toContainText('3 repositories')
 
   // Reload to prove the session cookie persists across reloads.
   await page.reload()
   await expect(page).toHaveURL('/')
-  await expect(page.getByText('Signed in as stub-owner', { exact: true })).toBeVisible()
-  await expect(page.getByText('Role: owner', { exact: true })).toBeVisible()
-  await expect(
-    page.getByText('Repositories', { exact: true }).locator('xpath=following-sibling::p[1]'),
-  ).toHaveText('3')
+  await expect(page.getByTestId('identity-badge')).toContainText('stub-owner')
+  await expect(page.getByTestId('identity-badge')).toContainText('owner')
+  await expect(page.getByTestId('inventory-summary')).toContainText('3 repositories')
+})
+
+test('responsive layout and dark gallery theme at 1440, 1280, and 390', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/login')
+  await expect(page.locator('html')).toHaveClass(/dark/)
+  const loginOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  )
+  expect(loginOverflow).toBe(false)
+
+  await signIn(page)
+
+  for (const width of [1440, 1280, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const path of ['/', '/repos', '/repos/rust', '/crates', '/tokens', '/audit', '/setup', '/settings']) {
+      await page.goto(path)
+      await expect(page.locator('h1')).toBeVisible()
+      const metrics = await page.evaluate(() => ({
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+        h1Size: getComputedStyle(document.querySelector('h1')!).fontSize,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+      }))
+      expect(metrics.overflow, `${path} overflow at ${width}px`).toBe(false)
+      expect(metrics.h1Size, `${path} h1 size at ${width}px`).toBe('22px')
+      expect(metrics.bodyBg).toBe('rgb(23, 33, 46)')
+    }
+  }
+
+  // Mobile nav collapses under 768px and opens via menu button.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  const menuBtn = page.getByRole('button', { name: 'Toggle navigation menu' })
+  await expect(menuBtn).toBeVisible()
+  await menuBtn.click()
+  await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeVisible()
 })
