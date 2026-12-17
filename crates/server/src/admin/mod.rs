@@ -4,6 +4,7 @@
 
 pub mod audit;
 pub mod crates;
+pub mod curation;
 pub mod openapi;
 pub mod repos;
 pub mod resolve;
@@ -101,4 +102,13 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(settings::show_settings, settings::update_settings))
         .routes(routes!(stats::stats))
         .routes(routes!(audit::list_audit))
+        .routes(routes!(curation::list_rules))
+        .routes(routes!(curation::update_rule))
+        .routes(routes!(curation::list_waivers, curation::create_waiver))
+        .routes(routes!(curation::revoke_waiver))
+        .routes(routes!(curation::evaluate))
+        .routes(routes!(curation::blocked))
+        .routes(routes!(curation::list_advisories))
+        .routes(routes!(curation::advisory_status))
+        .routes(routes!(curation::sync_advisories))
 }

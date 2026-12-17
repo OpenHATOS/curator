@@ -197,6 +197,170 @@ impl fmt::Debug for CreatedToken {
     }
 }
 
+/// One curation rule's stored settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RuleView {
+    /// One of `vulnerable`, `unmaintained`, `stale`, `single_version` or `immature`.
+    pub rule: String,
+    pub enabled: bool,
+    /// `enforce` (blocks) or `dry_run` (reports only).
+    pub mode: String,
+    /// The rule's parameters, as stored.
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    pub params: serde_json::Value,
+}
+
+/// Request body to replace one curation rule's settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct UpdateRule {
+    pub enabled: bool,
+    /// `enforce` or `dry_run`.
+    pub mode: String,
+    /// The rule's parameters. `null` stores `{}`, which means the defaults.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    pub params: serde_json::Value,
+}
+
+/// A waiver, which exempts a crate, or some of its versions, from a rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct WaiverView {
+    pub id: i64,
+    /// The remote repo the waiver belongs to.
+    pub repo: String,
+    /// The crate's name as cached in `repo`.
+    pub crate_name: String,
+    /// A semver requirement such as `<1.0.0`. `null` covers every version.
+    pub version_req: Option<String>,
+    /// The rule this waiver lifts. `null` lifts every rule.
+    pub rule: Option<String>,
+    pub reason: String,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// True when the waiver is neither revoked nor expired.
+    pub active: bool,
+}
+
+/// Request body to create a waiver.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CreateWaiver {
+    /// A remote repo, or a virtual repo whose owner for the crate is remote.
+    pub repo: String,
+    /// The crate name. Spelling may differ from the cached one: `serde-yaml`
+    /// matches `serde_yaml`.
+    #[serde(rename = "crate")]
+    pub crate_name: String,
+    /// A semver requirement. Blank or omitted covers every version.
+    #[serde(default)]
+    pub version_req: Option<String>,
+    /// A rule name. Omitted lifts every rule.
+    #[serde(default)]
+    pub rule: Option<String>,
+    /// Why the exemption is granted. Must not be blank.
+    pub reason: String,
+    /// When the waiver stops applying. Must be in the future.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// One reason a rule gave for a verdict.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReasonView {
+    pub rule: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisory_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// True when the publish date was unknown and first-seen time stood in for it.
+    pub used_fallback_date: bool,
+}
+
+/// The policy verdict for one crate version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VerdictView {
+    /// The repo whose policy decided: the remote owner, or the local owner of
+    /// a virtual repo's crate (never gated).
+    pub repo: String,
+    pub crate_name: String,
+    pub version: String,
+    /// True when at least one enforcing rule blocks the version.
+    pub is_blocked: bool,
+    /// Reasons that block the version.
+    pub blocked: Vec<ReasonView>,
+    /// Reasons from dry-run rules. They never block.
+    pub dry_run: Vec<ReasonView>,
+    /// Reasons that a waiver lifted.
+    pub waived: Vec<ReasonView>,
+}
+
+/// A cached version that the policy blocks, with the rules that block it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BlockedVersionView {
+    pub repo: String,
+    pub crate_name: String,
+    pub version: String,
+    /// The enforcing rules that block the version, by name.
+    pub rules: Vec<String>,
+    /// When the block was last recorded.
+    pub blocked_at: DateTime<Utc>,
+}
+
+/// One `RustSec` advisory as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AdvisoryView {
+    pub id: String,
+    /// The crate's name, lowercased, as the advisory names it.
+    pub crate_name: String,
+    /// `vulnerability`, `unmaintained`, `unsound` or `notice`.
+    pub kind: String,
+    pub title: String,
+    pub date: String,
+    /// Withdrawn advisories never block.
+    pub withdrawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cvss_score: Option<f32>,
+    pub patched: Vec<String>,
+    pub unaffected: Vec<String>,
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// What the last `RustSec` sync recorded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SyncStatusView {
+    /// When the stored advisories were last confirmed current. `null` if no sync has succeeded.
+    pub synced_at: Option<DateTime<Utc>>,
+    /// `ok`, `error`, or `never` when no sync has run.
+    pub status: String,
+    /// The message of the last failure. Cleared by a successful sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub advisory_count: u64,
+}
+
+/// The outcome of a sync triggered through the API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SyncOutcomeView {
+    /// Advisories stored after the sync.
+    pub advisories: u64,
+    /// False when upstream reported the snapshot unchanged.
+    pub changed: bool,
+}
+
 /// Server-wide runtime settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

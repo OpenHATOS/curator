@@ -1,12 +1,18 @@
 mod common;
 
+use std::io::Write;
+
 use curator_core::scope::Scope;
-use curator_server::auth::tokens;
+use curator_server::{
+    auth::tokens,
+    curation::{advisory::normalize_crate_name, engine},
+    repos::model::get_repo,
+};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use wiremock::{
-    Mock, ResponseTemplate,
+    Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
 };
 
@@ -20,9 +26,20 @@ async fn send(
     path: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    send_as(app, &app.admin_token, method, path, body).await
+}
+
+/// Like [`send`], with `token` as the bearer credential.
+async fn send_as(
+    app: &TestApp,
+    token: &str,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut request = reqwest::Client::new()
         .request(method, format!("{}{path}", app.base))
-        .bearer_auth(&app.admin_token);
+        .bearer_auth(token);
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -665,6 +682,739 @@ async fn openapi_lists_admin_paths(pool: PgPool) {
     );
     let schemas = doc["components"]["schemas"].as_object().expect("schemas");
     for name in ["Repo", "CrateDetail", "CreatedToken", "Stats", "AuditEntry"] {
+        assert!(schemas.contains_key(name), "missing schema {name}");
+    }
+}
+
+// Curation admin API. These tests cache crates straight into the database, so
+// no upstream is contacted unless a test mounts one.
+
+const CURATION: &str = "/api/v1/admin/curation";
+const ADVISORY_DB_PATH: &str = "/advisory-db/tar.gz";
+
+/// Caches `name` in the repo called `repo`, one row per version.
+async fn cache_crate(pool: &PgPool, repo: &str, name: &str, versions: &[&str]) {
+    let (repo_id,): (i64,) = sqlx::query_as("SELECT id FROM repositories WHERE name = $1")
+        .bind(repo)
+        .fetch_one(pool)
+        .await
+        .expect("repo exists");
+    let (crate_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO crates (repo_id, name, name_lower, normalized_name) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(repo_id)
+    .bind(name)
+    .bind(name.to_lowercase())
+    .bind(normalize_crate_name(name))
+    .fetch_one(pool)
+    .await
+    .expect("insert crate");
+    for version in versions {
+        sqlx::query(
+            "INSERT INTO crate_versions (crate_id, version, version_key, index_line, cksum) \
+             VALUES ($1, $2, $2, '{}'::jsonb, 'deadbeef')",
+        )
+        .bind(crate_id)
+        .bind(*version)
+        .execute(pool)
+        .await
+        .expect("insert version");
+    }
+}
+
+/// Inserts an advisory against `crate_name` that the versions matching
+/// `patched` fix.
+async fn insert_advisory(pool: &PgPool, id: &str, crate_name: &str, kind: &str, patched: &[&str]) {
+    let patched: Vec<String> = patched.iter().map(|req| (*req).to_owned()).collect();
+    sqlx::query(
+        "INSERT INTO advisories \
+         (id, crate_name_lower, normalized_name, kind, title, date, patched) \
+         VALUES ($1, $2, $3, $4, $5, '2026-01-01', $6)",
+    )
+    .bind(id)
+    .bind(crate_name.to_lowercase())
+    .bind(normalize_crate_name(crate_name))
+    .bind(kind)
+    .bind(format!("{id} test advisory"))
+    .bind(patched)
+    .execute(pool)
+    .await
+    .expect("insert advisory");
+}
+
+/// Writes one rule's settings through the admin API.
+async fn put_rule(
+    app: &TestApp,
+    rule: &str,
+    enabled: bool,
+    mode: &str,
+    params: Value,
+) -> (StatusCode, Value) {
+    send(
+        app,
+        Method::PUT,
+        &format!("{CURATION}/rules/{rule}"),
+        Some(json!({ "enabled": enabled, "mode": mode, "params": params })),
+    )
+    .await
+}
+
+/// Turns off the two rules that fire on every freshly cached crate, so a test
+/// sees only the rules it is about.
+async fn quiet_fresh_crate_rules(app: &TestApp) {
+    for rule in ["immature", "single_version"] {
+        let (status, body) = put_rule(app, rule, false, "enforce", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+}
+
+/// Records the current verdicts of `name` in `repo`, as an index request does.
+async fn record_verdicts(app: &TestApp, repo: &str, name: &str) {
+    let repo = get_repo(&app.pool, repo)
+        .await
+        .expect("repo query")
+        .expect("repo exists");
+    let verdicts = engine::evaluate_crate(&app.state, &repo, name)
+        .await
+        .expect("evaluate");
+    engine::record_changes(&app.state, &repo, name, &verdicts)
+        .await
+        .expect("record verdicts");
+}
+
+async fn audit_count(pool: &PgPool, action: &str, target: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = $1 AND target = $2")
+        .bind(action)
+        .bind(target)
+        .fetch_one(pool)
+        .await
+        .expect("count audit rows")
+}
+
+/// The `rule` names of a list of reasons, in order.
+fn rule_names(reasons: &Value) -> Vec<&str> {
+    reasons
+        .as_array()
+        .expect("reason list")
+        .iter()
+        .map(|reason| reason["rule"].as_str().expect("rule name"))
+        .collect()
+}
+
+/// A minimal advisory file: a front matter block, a title and a body.
+fn advisory_file(id: &str, package: &str) -> String {
+    format!(
+        "```toml\n[advisory]\nid = \"{id}\"\npackage = \"{package}\"\ndate = \"2024-03-25\"\n\n\
+         [versions]\npatched = [\">=1.0.0\"]\n```\n\n# Problem in {package}\n\nSomething is wrong.\n"
+    )
+}
+
+/// An advisory-db snapshot as a `tar.gz`. Each entry is `(path under crates/, body)`.
+fn advisory_snapshot(files: &[(&str, String)]) -> Vec<u8> {
+    let mut archive = tar::Builder::new(Vec::new());
+    for (name, body) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(body.len()).expect("body length fits u64"));
+        header.set_mode(0o644);
+        archive
+            .append_data(
+                &mut header,
+                format!("advisory-db-main/crates/{name}"),
+                body.as_bytes(),
+            )
+            .expect("append entry");
+    }
+    let tar_bytes = archive.into_inner().expect("finish tar");
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&tar_bytes).expect("gzip tar");
+    gzip.finish().expect("finish gzip")
+}
+
+/// Serves `files` as the next advisory snapshot, with `etag`.
+async fn serve_advisory_snapshot(advisory_db: &MockServer, etag: &str, files: &[(&str, String)]) {
+    Mock::given(method("GET"))
+        .and(path(ADVISORY_DB_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", etag)
+                .set_body_bytes(advisory_snapshot(files)),
+        )
+        .up_to_n_times(1)
+        .mount(advisory_db)
+        .await;
+}
+
+#[sqlx::test]
+async fn rules_list_returns_five_defaults(pool: PgPool) {
+    let app = spawn(pool).await;
+    let (status, body) = get(&app, &format!("{CURATION}/rules")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rules = body.as_array().expect("rule list");
+    let names: Vec<&str> = rules
+        .iter()
+        .map(|rule| rule["rule"].as_str().expect("rule name"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "immature",
+            "single_version",
+            "stale",
+            "unmaintained",
+            "vulnerable"
+        ]
+    );
+    for rule in rules {
+        assert_eq!(rule["enabled"], true, "{rule}");
+        assert_eq!(rule["mode"], "enforce", "{rule}");
+    }
+    let params = |name: &str| {
+        rules
+            .iter()
+            .find(|rule| rule["rule"] == name)
+            .expect("seeded rule")["params"]
+            .clone()
+    };
+    assert_eq!(
+        params("immature"),
+        json!({ "min_age_days": 2, "relax_cve": true, "relax_min_cvss": null })
+    );
+    assert_eq!(params("stale"), json!({ "max_age_months": 18 }));
+    assert_eq!(params("vulnerable"), json!({ "include_unsound": false }));
+    assert_eq!(params("unmaintained"), json!({}));
+}
+
+#[sqlx::test]
+async fn rule_update_requires_admin_scope(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["1.0.0"]).await;
+    let (_, read_only) = tokens::create(&pool, None, "reader", &[Scope::Read], None)
+        .await
+        .expect("read token");
+
+    let (status, body) = send_as(
+        &app,
+        &read_only,
+        Method::PUT,
+        &format!("{CURATION}/rules/immature"),
+        Some(json!({ "enabled": false, "mode": "enforce", "params": {} })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (_, rules) = get(&app, &format!("{CURATION}/rules")).await;
+    assert_eq!(rules[0]["rule"], "immature");
+    assert_eq!(rules[0]["enabled"], true, "a refused write changes nothing");
+
+    // Reads need only the read scope.
+    for read in [
+        format!("{CURATION}/rules"),
+        format!("{CURATION}/waivers"),
+        format!("{CURATION}/blocked"),
+        format!("{CURATION}/advisories"),
+        format!("{CURATION}/advisories/status"),
+    ] {
+        let (status, body) = send_as(&app, &read_only, Method::GET, &read, None).await;
+        assert_eq!(status, StatusCode::OK, "GET {read}: {body}");
+    }
+    // Not 403: the read scope is enough, and the crate is simply not cached.
+    let (status, _) = send_as(
+        &app,
+        &read_only,
+        Method::GET,
+        &format!("{CURATION}/evaluate?repo=crates-io&crate=tokio&version=1.0.0"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Every write needs admin.
+    let writes = [
+        (
+            Method::POST,
+            format!("{CURATION}/waivers"),
+            Some(json!({ "repo": "crates-io", "crate": "serde", "reason": "x" })),
+        ),
+        (Method::DELETE, format!("{CURATION}/waivers/1"), None),
+        (Method::POST, format!("{CURATION}/advisories/sync"), None),
+    ];
+    for (verb, uri, body) in writes {
+        let (status, _) = send_as(&app, &read_only, verb.clone(), &uri, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{verb} {uri} needs admin");
+    }
+    assert_eq!(
+        audit_count(&pool, "curation.waiver.create", "serde").await,
+        0
+    );
+}
+
+#[sqlx::test]
+async fn rule_update_validates_params(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let cases = [
+        ("immature", json!({ "min_age_days": -1 })),
+        ("stale", json!({ "max_age_months": -3 })),
+        ("immature", json!({ "relax_min_cvss": -0.5 })),
+        ("immature", json!({ "relax_min_cvss": 11.0 })),
+        ("immature", json!({ "min_age_day": 0 })),
+        ("unmaintained", json!({ "anything": 1 })),
+    ];
+    for (rule, params) in cases {
+        let (status, body) = put_rule(&app, rule, true, "enforce", params.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rule} {params}: {body}");
+    }
+    let (status, _) = put_rule(&app, "bogus", true, "enforce", json!({})).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "an unknown rule is not found"
+    );
+    let (status, _) = put_rule(&app, "immature", true, "warn", json!({})).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an unknown mode is refused"
+    );
+
+    let (_, rules) = get(&app, &format!("{CURATION}/rules")).await;
+    assert_eq!(
+        rules[0]["params"],
+        json!({ "min_age_days": 2, "relax_cve": true, "relax_min_cvss": null }),
+        "refused writes leave the stored parameters alone"
+    );
+    assert_eq!(
+        audit_count(&pool, "curation.rule.update", "immature").await,
+        0
+    );
+
+    let (status, body) = put_rule(
+        &app,
+        "immature",
+        true,
+        "dry_run",
+        json!({ "min_age_days": 5, "relax_cve": false, "relax_min_cvss": 7.5 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "dry_run");
+    assert_eq!(body["params"]["min_age_days"], 5);
+    assert_eq!(
+        audit_count(&pool, "curation.rule.update", "immature").await,
+        1
+    );
+
+    let (status, body) = put_rule(&app, "unmaintained", true, "enforce", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["params"],
+        json!({}),
+        "null parameters are stored as {{}}"
+    );
+}
+
+#[sqlx::test]
+async fn waiver_create_via_virtual_repo_resolves_owner(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["0.9.34", "1.0.0"]).await;
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{CURATION}/waivers"),
+        Some(json!({
+            "repo": "rust",
+            "crate": "serde",
+            "rule": "vulnerable",
+            "version_req": "<1.0.0",
+            "reason": "vetted by the team",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        body["repo"], "crates-io",
+        "the waiver belongs to the owning member"
+    );
+    assert_eq!(body["crate_name"], "serde");
+    assert_eq!(body["rule"], "vulnerable");
+    assert_eq!(body["version_req"], "<1.0.0");
+    assert_eq!(body["active"], true);
+    assert_eq!(
+        audit_count(&pool, "curation.waiver.create", "serde").await,
+        1
+    );
+}
+
+#[sqlx::test]
+async fn waiver_create_rejects_local_repo(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "private", "tokio", &["1.0.0"]).await;
+
+    for repo in ["private", "rust"] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &format!("{CURATION}/waivers"),
+            Some(json!({ "repo": repo, "crate": "tokio", "reason": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{repo}: {body}");
+        assert!(
+            body["errors"][0]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("remote repositories")),
+            "{repo}: {body}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn waiver_create_validates_input(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["1.0.0"]).await;
+    let cases = [
+        json!({ "repo": "nope", "crate": "serde", "reason": "x" }),
+        json!({ "repo": "crates-io", "crate": "serde", "reason": "   " }),
+        json!({ "repo": "crates-io", "crate": "serde", "reason": "x", "version_req": "not a req" }),
+        json!({ "repo": "crates-io", "crate": "serde", "reason": "x", "rule": "bogus" }),
+        json!({ "repo": "crates-io", "crate": "serde", "reason": "x", "expires_at": "2020-01-01T00:00:00Z" }),
+        json!({ "repo": "crates-io", "crate": "bad name!", "reason": "x" }),
+    ];
+    for case in cases {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &format!("{CURATION}/waivers"),
+            Some(case.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+    }
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{CURATION}/waivers"),
+        Some(json!({ "repo": "crates-io", "crate": "tokio", "reason": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "an uncached crate: {body}");
+}
+
+#[sqlx::test]
+async fn waiver_create_matches_spelling_and_treats_blank_version_as_omitted(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde_yaml", &["0.9.34"]).await;
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{CURATION}/waivers"),
+        Some(json!({
+            "repo": "crates-io",
+            "crate": "serde-yaml",
+            "version_req": "  ",
+            "reason": "vetted by the team",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        body["crate_name"], "serde_yaml",
+        "stored under the cached spelling"
+    );
+    assert_eq!(
+        body["version_req"],
+        Value::Null,
+        "a blank requirement covers every version"
+    );
+    assert_eq!(body["rule"], Value::Null, "no rule covers every rule");
+}
+
+#[sqlx::test]
+async fn waiver_list_and_revoke(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["1.0.0"]).await;
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{CURATION}/waivers"),
+        Some(json!({ "repo": "crates-io", "crate": "serde", "reason": "vetted" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_i64().expect("waiver id");
+
+    let (_, listed) = get(&app, &format!("{CURATION}/waivers?repo=crates-io")).await;
+    assert_eq!(listed.as_array().expect("waiver list").len(), 1);
+    let (_, other) = get(&app, &format!("{CURATION}/waivers?repo=private")).await;
+    assert_eq!(other, json!([]), "the filter limits the list to one repo");
+    let (status, _) = get(&app, &format!("{CURATION}/waivers?repo=nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("{CURATION}/waivers/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        audit_count(&pool, "curation.waiver.revoke", "serde").await,
+        1
+    );
+
+    let (_, active) = get(&app, &format!("{CURATION}/waivers?repo=crates-io")).await;
+    assert_eq!(active, json!([]), "a revoked waiver is hidden by default");
+    let (_, all) = get(
+        &app,
+        &format!("{CURATION}/waivers?repo=crates-io&include_inactive=true"),
+    )
+    .await;
+    assert_eq!(all[0]["active"], false);
+
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("{CURATION}/waivers/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a second revoke finds nothing"
+    );
+}
+
+#[sqlx::test]
+async fn evaluate_endpoint_shows_waived_reasons(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["0.9.34", "1.0.0"]).await;
+    cache_crate(&pool, "private", "tokio", &["1.0.0"]).await;
+    insert_advisory(
+        &pool,
+        "RUSTSEC-2099-0010",
+        "serde",
+        "vulnerability",
+        &[">=1.0.0"],
+    )
+    .await;
+    let (status, _) = put_rule(&app, "single_version", false, "enforce", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    // Freshly cached versions are young: immature reports them without blocking.
+    let (status, _) = put_rule(&app, "immature", true, "dry_run", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let evaluate = format!("{CURATION}/evaluate?repo=crates-io&crate=serde&version=0.9.34");
+
+    let (status, body) = get(&app, &evaluate).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["is_blocked"], true);
+    assert_eq!(rule_names(&body["blocked"]), ["vulnerable"]);
+    assert_eq!(body["blocked"][0]["advisory_id"], "RUSTSEC-2099-0010");
+    assert_eq!(rule_names(&body["dry_run"]), ["immature"]);
+    assert_eq!(body["waived"], json!([]));
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{CURATION}/waivers"),
+        Some(json!({
+            "repo": "crates-io",
+            "crate": "serde",
+            "rule": "vulnerable",
+            "version_req": "<1.0.0",
+            "reason": "vetted by the team",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (_, body) = get(&app, &evaluate).await;
+    assert_eq!(body["is_blocked"], false, "{body}");
+    assert_eq!(body["blocked"], json!([]));
+    assert_eq!(rule_names(&body["waived"]), ["vulnerable"]);
+    assert_eq!(rule_names(&body["dry_run"]), ["immature"]);
+
+    let (_, through_virtual) = get(
+        &app,
+        &format!("{CURATION}/evaluate?repo=rust&crate=serde&version=0.9.34"),
+    )
+    .await;
+    assert_eq!(through_virtual["repo"], "crates-io");
+    assert_eq!(rule_names(&through_virtual["waived"]), ["vulnerable"]);
+
+    let (status, _) = get(
+        &app,
+        &format!("{CURATION}/evaluate?repo=crates-io&crate=serde&version=9.9.9"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "an uncached version");
+
+    // A local member owns tokio, so the virtual repo is not gated.
+    let (status, body) = get(
+        &app,
+        &format!("{CURATION}/evaluate?repo=rust&crate=tokio&version=1.0.0"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["repo"], "private");
+    assert_eq!(body["is_blocked"], false);
+    assert_eq!(body["blocked"], json!([]));
+}
+
+#[sqlx::test]
+async fn blocked_lists_enforced_blocks_only(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    cache_crate(&pool, "crates-io", "serde", &["0.9.34", "1.0.0"]).await;
+    insert_advisory(
+        &pool,
+        "RUSTSEC-2099-0011",
+        "serde",
+        "vulnerability",
+        &[">=1.0.0"],
+    )
+    .await;
+    quiet_fresh_crate_rules(&app).await;
+    record_verdicts(&app, "crates-io", "serde").await;
+
+    let (status, body) = get(&app, &format!("{CURATION}/blocked?repo=crates-io")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["items"][0]["repo"], "crates-io");
+    assert_eq!(body["items"][0]["crate_name"], "serde");
+    assert_eq!(body["items"][0]["version"], "0.9.34");
+    assert_eq!(body["items"][0]["rules"], json!(["vulnerable"]));
+
+    // A dry-run hit reports but does not block, so it is not listed.
+    let (status, _) = put_rule(&app, "vulnerable", true, "dry_run", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    record_verdicts(&app, "crates-io", "serde").await;
+    let (_, body) = get(&app, &format!("{CURATION}/blocked")).await;
+    assert_eq!(body["total"], 0, "{body}");
+    assert_eq!(body["items"], json!([]));
+
+    let (status, _) = get(&app, &format!("{CURATION}/blocked?repo=nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn advisory_sync_endpoint_runs_sync(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    let (status, body) = get(&app, &format!("{CURATION}/advisories/status")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "never");
+    assert_eq!(body["synced_at"], Value::Null);
+    assert_eq!(body["advisory_count"], 0);
+
+    serve_advisory_snapshot(
+        &app.advisory_db,
+        "\"v1\"",
+        &[(
+            "serde_yaml/RUSTSEC-2024-0001.md",
+            advisory_file("RUSTSEC-2024-0001", "serde_yaml"),
+        )],
+    )
+    .await;
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{CURATION}/advisories/sync"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["advisories"], 1);
+    assert_eq!(body["changed"], true);
+    assert_eq!(
+        audit_count(&pool, "curation.advisory.sync", "rustsec").await,
+        1
+    );
+
+    let (_, body) = get(&app, &format!("{CURATION}/advisories/status")).await;
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["advisory_count"], 1);
+    assert!(!body["synced_at"].is_null(), "{body}");
+
+    let (_, body) = get(&app, &format!("{CURATION}/advisories?crate=serde-yaml")).await;
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["items"][0]["id"], "RUSTSEC-2024-0001");
+    let (_, body) = get(&app, &format!("{CURATION}/advisories?crate=hyper")).await;
+    assert_eq!(body["total"], 0);
+}
+
+#[sqlx::test]
+async fn advisory_sync_failure_keeps_data_and_returns_503(pool: PgPool) {
+    let app = spawn(pool.clone()).await;
+    serve_advisory_snapshot(
+        &app.advisory_db,
+        "\"v1\"",
+        &[(
+            "serde_yaml/RUSTSEC-2024-0001.md",
+            advisory_file("RUSTSEC-2024-0001", "serde_yaml"),
+        )],
+    )
+    .await;
+    let sync = format!("{CURATION}/advisories/sync");
+    let (status, body) = send(&app, Method::POST, &sync, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    Mock::given(method("GET"))
+        .and(path(ADVISORY_DB_PATH))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&app.advisory_db)
+        .await;
+    let (status, body) = send(&app, Method::POST, &sync, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    let (_, status_body) = get(&app, &format!("{CURATION}/advisories/status")).await;
+    assert_eq!(status_body["status"], "error");
+    assert!(!status_body["error"].is_null(), "{status_body}");
+    assert_eq!(
+        status_body["advisory_count"], 1,
+        "the last good rows are kept"
+    );
+    assert_eq!(
+        audit_count(&pool, "curation.advisory.sync", "rustsec").await,
+        2
+    );
+}
+
+#[sqlx::test]
+async fn openapi_lists_curation_paths(pool: PgPool) {
+    let app = spawn(pool).await;
+    let doc: Value = reqwest::Client::new()
+        .get(format!("{}/api/openapi.json", app.base))
+        .send()
+        .await
+        .expect("openapi request")
+        .json()
+        .await
+        .expect("openapi JSON");
+    let paths = doc["paths"].as_object().expect("paths object");
+    for path in [
+        "/api/v1/admin/curation/rules",
+        "/api/v1/admin/curation/rules/{rule}",
+        "/api/v1/admin/curation/waivers",
+        "/api/v1/admin/curation/waivers/{id}",
+        "/api/v1/admin/curation/evaluate",
+        "/api/v1/admin/curation/blocked",
+        "/api/v1/admin/curation/advisories",
+        "/api/v1/admin/curation/advisories/status",
+        "/api/v1/admin/curation/advisories/sync",
+    ] {
+        assert!(paths.contains_key(path), "missing {path}");
+    }
+    let schemas = doc["components"]["schemas"].as_object().expect("schemas");
+    for name in [
+        "RuleView",
+        "WaiverView",
+        "VerdictView",
+        "ReasonView",
+        "AdvisoryView",
+        "SyncStatusView",
+        "BlockedVersionView",
+    ] {
         assert!(schemas.contains_key(name), "missing schema {name}");
     }
 }
