@@ -226,6 +226,10 @@ async fn revalidate(
                 last_modified.as_deref(),
             )
             .await?;
+            // A 304 means no new versions, but cached versions may still lack
+            // dates: crates cached before dates existed, or whose lookup failed.
+            // Filling them here lets `stale` and `immature` see them.
+            Box::pin(dates::ensure_dates(state, repo, name_lower)).await?;
             serve_rows(&state.pool, repo, name_lower, false).await
         }
         Ok(UpstreamIndex::NotFound) => {

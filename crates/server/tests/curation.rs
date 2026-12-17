@@ -2437,3 +2437,68 @@ async fn refresh_writes_edges_only_for_new_versions(pool: PgPool) {
         .collect();
     assert_eq!(new_rows, pairs(&[("serde", "^1.0"), ("tokio", "1")]));
 }
+
+#[sqlx::test]
+async fn revalidation_304_fills_dates_that_were_missing(pool: PgPool) {
+    let api = MockServer::start().await;
+    let app = testing::spawn_with(pool, |config| {
+        config.crates_io_api_url = Some(api_base(&api));
+    })
+    .await;
+    // First fetch: the index is stored with an ETag, and the API has no entry,
+    // so the dates stay unknown.
+    let index = format!(
+        "{}\n{}\n",
+        json!({"name": "serde", "vers": "1.0.0", "deps": [], "cksum": "0".repeat(64),
+               "features": {}, "yanked": false}),
+        json!({"name": "serde", "vers": "1.0.1", "deps": [], "cksum": "0".repeat(64),
+               "features": {}, "yanked": false}),
+    );
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path("serde"))))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(index)
+                .insert_header("etag", "\"v1\""),
+        )
+        .up_to_n_times(1)
+        .mount(&app.upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", index_path("serde"))))
+        .and(header("if-none-match", "\"v1\""))
+        .respond_with(ResponseTemplate::new(304))
+        .mount(&app.upstream)
+        .await;
+    let (status, _) = testing::get_index(&app, "crates-io", "serde", Some(&app.admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        published(&app.pool, "serde").await,
+        vec![
+            ("1.0.0".to_owned(), None, None),
+            ("1.0.1".to_owned(), None, None),
+        ]
+    );
+
+    // The crate is due for revalidation, the upstream answers 304, and the
+    // API now has the dates. The 304 path must fill them in.
+    sqlx::query("UPDATE remote_index_state SET last_checked_at = now() - interval '1 hour'")
+        .execute(&app.pool)
+        .await
+        .expect("age the index state");
+    mount_crates_io_api(&api, "serde", Duration::ZERO, 1).await;
+
+    let (status, _) = testing::get_index(&app, "crates-io", "serde", Some(&app.admin_token)).await;
+
+    assert_eq!(status, StatusCode::OK);
+    api.verify().await;
+    let jan: DateTime<Utc> = "2024-01-01T00:00:00Z".parse().expect("date");
+    let feb: DateTime<Utc> = "2024-02-01T00:00:00Z".parse().expect("date");
+    assert_eq!(
+        published(&app.pool, "serde").await,
+        vec![
+            ("1.0.0".to_owned(), Some(jan), Some("crates_io".to_owned())),
+            ("1.0.1".to_owned(), Some(feb), Some("crates_io".to_owned())),
+        ]
+    );
+}
