@@ -551,3 +551,45 @@ async fn skips_lookup_for_non_crates_io_upstream(pool: PgPool) {
         vec![("1.0.0".to_owned(), None, None)]
     );
 }
+
+#[sqlx::test]
+async fn date_update_failure_after_index_store_still_serves_index(pool: PgPool) {
+    let api = MockServer::start().await;
+    mount_crates_io_api(&api, "serde", Duration::ZERO, 1).await;
+    let app = testing::spawn_with(pool, |config| {
+        config.crates_io_api_url = Some(api_base(&api));
+    })
+    .await;
+    mount_upstream_index(&app.upstream, "serde", &["1.0.0", "1.0.1"]).await;
+    // The index transaction commits before the lookup. The date update is the
+    // only statement that sets `published_at` on an existing row, so refusing
+    // that one statement makes the lookup fail after the index is stored.
+    sqlx::query(
+        "CREATE FUNCTION refuse_date_update() RETURNS trigger AS $$ \
+         BEGIN RAISE EXCEPTION 'date update refused'; END $$ LANGUAGE plpgsql",
+    )
+    .execute(&app.pool)
+    .await
+    .expect("create refusing function");
+    sqlx::query(
+        "CREATE TRIGGER refuse_date_update BEFORE UPDATE OF published_at ON crate_versions \
+         FOR EACH ROW EXECUTE FUNCTION refuse_date_update()",
+    )
+    .execute(&app.pool)
+    .await
+    .expect("create refusing trigger");
+
+    let (status, body) =
+        testing::get_index(&app, "crates-io", "serde", Some(&app.admin_token)).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("1.0.0") && body.contains("1.0.1"), "{body}");
+    api.verify().await;
+    assert_eq!(
+        published(&app.pool, "serde").await,
+        vec![
+            ("1.0.0".to_owned(), None, None),
+            ("1.0.1".to_owned(), None, None),
+        ]
+    );
+}

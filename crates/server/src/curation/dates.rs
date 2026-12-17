@@ -41,13 +41,29 @@ struct ApiVersion {
 ///
 /// Does nothing unless the lookup applies: the config names a crates.io API,
 /// or the repo's upstream is index.crates.io. The lookup is single-flighted
-/// per crate, so concurrent callers share one request. Failures of the lookup
-/// are logged and leave the dates unknown.
+/// per crate, so concurrent callers share one request.
+///
+/// Never fails. Every failure, whether of the lookup or of a database query,
+/// is logged and leaves the dates unknown, so the index request that caused
+/// the lookup is still served. The index is already stored when this runs.
 ///
 /// # Errors
 ///
-/// Returns an error only if a database query fails.
+/// Always returns `Ok(())`. The `Result` is kept so callers keep the same
+/// contract if a failure ever needs to reach them.
 pub async fn ensure_dates(state: &AppState, repo: &RepoRow, name_lower: &str) -> Result<()> {
+    if let Err(err) = fill_missing(state, repo, name_lower).await {
+        tracing::warn!(
+            crate_name = name_lower,
+            error = %err,
+            "publish dates not stored, dates stay unknown"
+        );
+    }
+    Ok(())
+}
+
+/// The lookup and the update behind [`ensure_dates`], with failures returned.
+async fn fill_missing(state: &AppState, repo: &RepoRow, name_lower: &str) -> Result<()> {
     let Some(api) = lookup_base(&state.config, &repo.remote_settings()) else {
         return Ok(());
     };
